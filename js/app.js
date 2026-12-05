@@ -1,0 +1,1421 @@
+'use strict';
+// =====================================================================
+//  Lumírovo dojo – aplikace
+//  Pokrok se ukládá do localStorage (klíč dojo.state) a odesílá do Google
+//  tabulky. Při změnách NIKDY neměň formát existujících položek – jen
+//  přidávej nová pole a doplň je v migrate().
+// =====================================================================
+
+const APP_VERSION = '1.1.0';
+const LS_STATE = 'dojo.state';
+const LS_QUEUE = 'dojo.queue';
+const LS_CFG = 'dojo.cfg';
+
+// ---------- pomocné funkce ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const now = () => Date.now();
+const z2 = (n) => String(n).padStart(2, '0');
+const dateStr = (d) => `${d.getFullYear()}-${z2(d.getMonth() + 1)}-${z2(d.getDate())}`;
+const today = () => dateStr(new Date());
+const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+const uid = () => Math.random().toString(36).slice(2, 9) + now().toString(36);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uniq = (a) => [...new Set(a)];
+
+// ---------- vyhledávací tabulky ----------
+const WORD_BY_ID = Object.fromEntries(WORDS.map((w) => [w.id, w]));
+const WORD_BY_JP = Object.fromEntries(WORDS.map((w) => [w.jp, w]));
+const SENT_BY_ID = Object.fromEntries(SENTENCES.map((s) => [s.id, s]));
+const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c]));
+const KANA_UNIT = {};
+for (const u of UNITS) for (const k of u.kana) KANA_UNIT[k] = u.n;
+const BASE_KANA = Object.keys(KANA).filter((k) => !KANA[k].base);
+
+function itemUnit(id) {
+  const [t, key] = splitId(id);
+  if (t === 'k') return KANA_UNIT[key] || 99;
+  if (t === 'w') return WORD_BY_ID[key]?.u || 99;
+  if (t === 's') return SENT_BY_ID[key]?.u || 99;
+  return 99;
+}
+function splitId(id) { const i = id.indexOf(':'); return [id.slice(0, i), id.slice(i + 1)]; }
+function itemExists(id) {
+  const [t, key] = splitId(id);
+  return (t === 'k' && KANA[key]) || (t === 'w' && WORD_BY_ID[key]) || (t === 's' && SENT_BY_ID[key]);
+}
+function unitItems(u) {
+  return [...u.kana].map((k) => 'k:' + k)
+    .concat(WORDS.filter((w) => w.u === u.n).map((w) => 'w:' + w.id))
+    .concat(SENTENCES.filter((s) => s.u === u.n).map((s) => 's:' + s.id));
+}
+function romaji(jp, w) {
+  if (w && w.r) return w.r;
+  return [...jp].map((c) => KANA[c]?.r ?? c).join('');
+}
+function partRomaji(p) { return PARTICLES[p] ? PARTICLES[p].r : romaji(p, WORD_BY_JP[p]); }
+function sentRomaji(s) { return s.p.map(partRomaji).join(' '); }
+function itemLabel(id) {
+  const [t, key] = splitId(id);
+  if (t === 'k') return { jp: key, r: KANA[key].r, cz: '' };
+  if (t === 'w') { const w = WORD_BY_ID[key]; return { jp: w.jp, r: romaji(w.jp, w), cz: w.cz }; }
+  const s = SENT_BY_ID[key]; return { jp: s.p.join(' '), r: sentRomaji(s), cz: s.cz };
+}
+
+// ---------- stav ----------
+function freshState() {
+  return {
+    v: 1, created: now(), device: uid(), items: {}, tips: {}, coins: 0, xp: 0, days: [], cards: {},
+    theme: 'washi', owned: ['washi'], recent: [],
+    stats: { lessons: 0, correct: 0, wrong: 0, perfect: 0, ms: 0, traces: 0 },
+    settings: { romaji: 'auto', sound: true },
+    unitDone: {}, bossDone: false, lastSync: 0, syncError: '', workshop: [], name: 'Lumír',
+  };
+}
+function migrate(s) {
+  const f = freshState();
+  for (const k in f) if (s[k] === undefined) s[k] = f[k];
+  for (const k in f.stats) if (s.stats[k] === undefined) s.stats[k] = f.stats[k];
+  for (const k in f.settings) if (s.settings[k] === undefined) s.settings[k] = f.settings[k];
+  s.v = 1;
+  return s;
+}
+function loadState() {
+  try { const raw = localStorage.getItem(LS_STATE); if (raw) return migrate(JSON.parse(raw)); } catch (e) { /* poškozená data */ }
+  return freshState();
+}
+let S = loadState();
+function save() { try { localStorage.setItem(LS_STATE, JSON.stringify(S)); } catch (e) { console.warn(e); } }
+
+// ---------- opakování (spaced repetition) ----------
+const IV = [0, 4 * 60e3, 20 * 3600e3, 2 * 864e5, 4 * 864e5, 8 * 864e5, 16 * 864e5, 35 * 864e5];
+const str = (id) => (S.items[id] ? S.items[id].s : -1);
+function introduce(id) {
+  if (!S.items[id]) S.items[id] = { s: 0, due: now() + IV[1], n: 0, ok: 0, bad: 0, first: now(), last: 0 };
+}
+function grade(id, ok) {
+  introduce(id);
+  const x = S.items[id];
+  x.n++; x.last = now();
+  if (ok) {
+    x.ok++;
+    // v jeden den se dá dojít jen na úroveň 2, dál až po opakování další den
+    if (x.s < 2 || now() >= x.due - 3600e3) x.s = Math.min(x.s + 1, IV.length - 1);
+    x.due = now() + IV[Math.max(1, x.s)];
+    S.stats.correct++;
+  } else {
+    x.bad++;
+    x.s = Math.max(0, x.s - 1);
+    x.due = now() + IV[1];
+    S.stats.wrong++;
+  }
+  S.recent.push(ok ? 1 : 0);
+  if (S.recent.length > 40) S.recent.shift();
+}
+function accuracy() {
+  if (S.recent.length < 6) return 0.85;
+  return S.recent.reduce((a, b) => a + b, 0) / S.recent.length;
+}
+const introducedKana = () => Object.keys(S.items).filter((id) => id.startsWith('k:')).map((id) => id.slice(2));
+const introducedWords = () => Object.keys(S.items).filter((id) => id.startsWith('w:')).map((id) => WORD_BY_ID[id.slice(2)]).filter(Boolean);
+const introducedSentences = () => Object.keys(S.items).filter((id) => id.startsWith('s:')).map((id) => SENT_BY_ID[id.slice(2)]).filter(Boolean);
+
+function unitProgress(u) {
+  const ids = unitItems(u);
+  let sum = 0;
+  for (const id of ids) { const s = str(id); if (s >= 0) sum += 0.3 + 0.7 * Math.min(s, 2) / 2; }
+  return sum / ids.length;
+}
+function checkUnitDone(u) {
+  if (S.unitDone[u.n]) return false;
+  const ids = unitItems(u);
+  if (ids.every((id) => str(id) >= 0) && unitProgress(u) >= 0.85) { S.unitDone[u.n] = today(); return true; }
+  return false;
+}
+const unitUnlocked = (u) => u.n === 1 || !!S.unitDone[u.n - 1];
+const bossUnlocked = () => UNITS.every((u) => S.unitDone[u.n]);
+function currentUnit() { return UNITS.find((u) => !S.unitDone[u.n]) || UNITS[UNITS.length - 1]; }
+function dueItems() { const t = now(); return Object.keys(S.items).filter((id) => itemExists(id) && S.items[id].due <= t); }
+
+function streak() {
+  const set = new Set(S.days);
+  const d = new Date();
+  if (!set.has(dateStr(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  while (set.has(dateStr(d))) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+function rank() { let r = RANKS[0]; for (const x of RANKS) if (S.xp >= x.xp) r = x; return r; }
+function nextRank() { return RANKS.find((x) => x.xp > S.xp); }
+
+// ---------- zobrazení japonštiny s romaji ----------
+function showRomaji(ch) {
+  if (S.settings.romaji === 'always') return true;
+  return str('k:' + ch) < 3; // znak ještě není pevně naučený → ukaž romaji
+}
+function jp(text, opt = {}) {
+  if (opt.particle && PARTICLES[text]) {
+    return `<span class="jw part"><span class="jc"><b>${text}</b><i>${PARTICLES[text].r}</i></span></span>`;
+  }
+  const chars = [...text].map((ch) => {
+    const r = KANA[ch]?.r || '';
+    const vis = opt.force || showRomaji(ch);
+    return `<span class="jc"><b>${ch}</b><i class="${vis ? '' : 'hid'}">${r}</i></span>`;
+  }).join('');
+  return `<span class="jw" title="Klepni pro romaji">${chars}</span>`;
+}
+const jpPart = (p, opt = {}) => jp(p, { ...opt, particle: !!PARTICLES[p] });
+const jpSentence = (s, opt = {}) => `<span class="jsent">${s.p.map((p) => jpPart(p, opt)).join('')}</span>`;
+
+// ---------- zvuk ----------
+let JA_VOICE = null;
+function initVoices() {
+  const v = speechSynthesis.getVoices();
+  JA_VOICE = v.find((x) => /ja[-_]JP/i.test(x.lang)) || v.find((x) => /^ja/i.test(x.lang)) || null;
+}
+if ('speechSynthesis' in window) { initVoices(); speechSynthesis.onvoiceschanged = initVoices; }
+const canSpeak = () => !!JA_VOICE && S.settings.sound;
+function speak(t) {
+  if (!canSpeak()) return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(t);
+    u.voice = JA_VOICE; u.lang = JA_VOICE.lang; u.rate = 0.75;
+    speechSynthesis.speak(u);
+  } catch (e) { /* bez zvuku */ }
+}
+// Ikony: Lucide (lucide.dev), vykreslené jako inline SVG. Název = kebab-case z lucide.dev.
+const LUCIDE = (window.lucide && window.lucide.icons) || {};
+const pascal = (n) => n.replace(/(^|-)([a-z0-9])/g, (_, a, b) => b.toUpperCase());
+function ic(name, cls = '', style = '') {
+  const node = LUCIDE[pascal(name)];
+  if (!node) return '';
+  const kids = node[0] === 'svg' ? node[2] : node;
+  const inner = kids.map(([tag, at]) => `<${tag} ${Object.entries(at).map(([k, v]) => `${k}="${v}"`).join(' ')}/>`).join('');
+  return `<svg class="ic ${cls}" ${style ? `style="${style}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+// ikona slova: 'nazev' nebo 'nazev:#barva' (barva = vyplněná, např. pro barvy)
+const wi = (w) => { const [n, col] = (w.e || '').split(':'); return ic(n, 'wic', col ? `color:${col};fill:${col}` : ''); };
+const speakBtn = (t, big) => (JA_VOICE ? `<button class="say ${big ? 'big' : ''}" data-say="${esc(t)}" aria-label="Přehrát">${ic('volume-2')}</button>` : '');
+let AC = null;
+function beep(ok) {
+  if (!S.settings.sound) return;
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = ok ? [660, 880] : [330, 262];
+    notes.forEach((f, i) => {
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      const t = AC.currentTime + i * 0.11;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.18, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + 0.22);
+    });
+  } catch (e) { /* bez zvuku */ }
+}
+
+// ---------- události a synchronizace ----------
+function getQueue() { try { return JSON.parse(localStorage.getItem(LS_QUEUE)) || []; } catch (e) { return []; } }
+function setQueue(q) { try { localStorage.setItem(LS_QUEUE, JSON.stringify(q)); } catch (e) { /* plno */ } }
+function logEvent(e) {
+  const q = getQueue();
+  q.push({ id: uid(), ts: new Date().toISOString(), date: today(), ...e });
+  if (q.length > 4000) q.splice(0, q.length - 4000);
+  setQueue(q);
+}
+function getCfg() { try { return JSON.parse(localStorage.getItem(LS_CFG)); } catch (e) { return null; } }
+
+function buildSummary() {
+  const kanaIds = Object.keys(KANA).map((k) => 'k:' + k);
+  const cu = currentUnit();
+  const items = Object.entries(S.items).filter(([id]) => itemExists(id)).map(([id, x]) => {
+    const l = itemLabel(id);
+    return [id, id[0], l.jp, l.r, l.cz, itemUnit(id), x.s, x.ok, x.bad, x.last ? new Date(x.last).toISOString() : '', new Date(x.due).toISOString()];
+  });
+  const weak = Object.entries(S.items).filter(([id, x]) => itemExists(id) && x.bad > 0)
+    .sort((a, b) => (b[1].bad / (b[1].n || 1)) - (a[1].bad / (a[1].n || 1)) || b[1].bad - a[1].bad)
+    .slice(0, 12).map(([id, x]) => { const l = itemLabel(id); return { id, jp: l.jp, r: l.r, cz: l.cz, ok: x.ok, bad: x.bad, s: x.s }; });
+  return {
+    updated: new Date().toISOString(), app: APP_VERSION, name: S.name,
+    currentUnit: cu.n, currentUnitTitle: cu.title, currentUnitProgress: Math.round(unitProgress(cu) * 100),
+    unitsDone: Object.keys(S.unitDone).length, unitsTotal: UNITS.length, bossDone: S.bossDone,
+    kanaTotal: kanaIds.length, kanaIntroduced: kanaIds.filter((id) => str(id) >= 0).length, kanaMastered: kanaIds.filter((id) => str(id) >= 3).length,
+    wordsTotal: WORDS.length, wordsIntroduced: introducedWords().length, wordsMastered: WORDS.filter((w) => str('w:' + w.id) >= 3).length,
+    sentencesTotal: SENTENCES.length, sentencesIntroduced: introducedSentences().length,
+    xp: S.xp, rank: rank().cz, coins: S.coins, streak: streak(), trainingDays: S.days.length,
+    cards: Object.keys(S.cards).length, cardsTotal: CARDS.length,
+    lessons: S.stats.lessons, correct: S.stats.correct, wrong: S.stats.wrong, minutes: Math.round(S.stats.ms / 60000),
+    accuracyRecent: Math.round(accuracy() * 100), dueNow: dueItems().length,
+    settings: S.settings, theme: S.theme, weak, items,
+  };
+}
+
+let syncing = false;
+async function sync(force) {
+  const c = getCfg();
+  if (!c || !c.endpoint || syncing || !navigator.onLine) return false;
+  const q = getQueue();
+  if (!q.length && !force && now() - S.lastSync < 3 * 3600e3) return true;
+  syncing = true;
+  const batch = q.slice(0, 300);
+  const payload = { token: c.token, batchId: uid(), device: S.device, app: APP_VERSION, events: batch, state: S, summary: buildSummary() };
+  try {
+    const r = await fetch(c.endpoint, { method: 'POST', body: JSON.stringify(payload) });
+    const j = await r.json();
+    if (j.ok) {
+      const q2 = getQueue();
+      q2.splice(0, batch.length);
+      setQueue(q2);
+      S.lastSync = now(); S.syncError = ''; save();
+      if (q2.length) setTimeout(() => sync(), 1500);
+      return true;
+    }
+    S.syncError = j.error || 'neznámá chyba'; save();
+  } catch (e) { S.syncError = String(e.message || e); save(); }
+  finally { syncing = false; }
+  return false;
+}
+async function fetchRemoteState() {
+  const c = getCfg();
+  if (!c || !c.endpoint) return null;
+  const r = await fetch(`${c.endpoint}?action=state&token=${encodeURIComponent(c.token)}`);
+  const j = await r.json();
+  return j.ok ? j.state : null;
+}
+
+// ---------- PIN a šifrovaná konfigurace ----------
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function tryPin(pin) {
+  const c = window.ENC_CONFIG;
+  if (!c) return { endpoint: '', token: '' };
+  try {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(c.salt), iterations: c.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(c.iv) }, key, b64(c.data));
+    return JSON.parse(new TextDecoder().decode(pt));
+  } catch (e) { return null; }
+}
+const isUnlocked = () => !window.ENC_CONFIG || !!getCfg();
+
+// ---------- maskot Kiko ----------
+const KIKO = `<svg class="kiko" viewBox="0 0 120 110" aria-hidden="true">
+<path d="M16 6 L52 40 L20 60 Z" fill="#E8742C"/><path d="M104 6 L68 40 L100 60 Z" fill="#E8742C"/>
+<path d="M23 19 L42 40 L26 51 Z" fill="#5A3A2E"/><path d="M97 19 L78 40 L94 51 Z" fill="#5A3A2E"/>
+<path d="M60 30 C96 30 113 55 107 70 C99 92 79 104 60 104 C41 104 21 92 13 70 C7 55 24 30 60 30 Z" fill="#F08A3C"/>
+<path d="M13 70 C30 69 46 79 60 104 C74 79 90 69 107 70 C99 92 79 104 60 104 C41 104 21 92 13 70 Z" fill="#FFF6EA"/>
+<path d="M60 36 L54 50 L66 50 Z" fill="#D9412B"/>
+<ellipse cx="42" cy="66" rx="5" ry="6.5" fill="#2A2320"/><ellipse cx="78" cy="66" rx="5" ry="6.5" fill="#2A2320"/>
+<circle cx="43.8" cy="63.5" r="1.8" fill="#fff"/><circle cx="79.8" cy="63.5" r="1.8" fill="#fff"/>
+<ellipse cx="60" cy="86" rx="5.5" ry="3.8" fill="#2A2320"/>
+<ellipse cx="31" cy="80" rx="6" ry="3" fill="#F7B3A0" opacity=".7"/><ellipse cx="89" cy="80" rx="6" ry="3" fill="#F7B3A0" opacity=".7"/>
+</svg>`;
+const KIKO_LINES = [
+  'いくぞ! Jdeme na to!', 'Krok za krokem. Ani nindža nespadl z nebe.', 'Chyby jsou v pohodě – tak se učí i mistři.',
+  'Dnešní trénink = silnější zítřek. がんばる!', 'Pět minut denně a budeš číst jako v Japonsku.', 'Tvůj dech je klidný, tvoje mysl ostrá. Začneme?',
+];
+
+// ---------- obecné UI ----------
+let view = 'map';
+const root = document.getElementById('app');
+function applyTheme() { document.body.dataset.theme = S.theme || 'washi'; }
+
+function shell(inner, active) {
+  const st = streak();
+  return `
+  <header class="top">
+    <div class="brand"><span class="bk">ルミール</span><span class="bd">道場</span></div>
+    <div class="stats">
+      <span class="pill" title="Dny v řadě">${ic('flame')} ${st}</span>
+      <span class="pill" title="Mince">${ic('coins')} ${S.coins}</span>
+      <button class="icon" data-go="parent" aria-label="Nastavení">${ic('settings')}</button>
+    </div>
+  </header>
+  <main class="view">${inner}</main>
+  <nav class="tabs">
+    ${[['map', 'map', 'Cesta'], ['kana', 'pen-line', 'Znaky'], ['workshop', 'puzzle', 'Dílna'], ['cards', 'layers', 'Sbírka'], ['shop', 'store', 'Obchod']]
+      .map(([v, i, t]) => `<button class="${active === v ? 'on' : ''}" data-go="${v}"><span>${ic(i)}</span>${t}</button>`).join('')}
+  </nav>`;
+}
+function go(v) { view = v; render(); window.scrollTo(0, 0); }
+function render() {
+  applyTheme();
+  if (!isUnlocked()) return renderLock();
+  if (view === 'map') return renderMap();
+  if (view === 'kana') return renderKana();
+  if (view === 'workshop') return renderWorkshop();
+  if (view === 'cards') return renderCards();
+  if (view === 'shop') return renderShop();
+  if (view === 'parent') return renderParentGate();
+  return renderMap();
+}
+
+function modal(html, cls = '') {
+  closeModal();
+  const m = document.createElement('div');
+  m.className = 'overlay';
+  m.innerHTML = `<div class="sheet ${cls}">${html}</div>`;
+  m.addEventListener('click', (e) => { if (e.target === m) closeModal(); });
+  document.body.appendChild(m);
+  return m.firstElementChild;
+}
+function closeModal() { $$('.overlay').forEach((o) => o.remove()); }
+function toast(t) {
+  const d = document.createElement('div');
+  d.className = 'toast'; d.textContent = t;
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), 2600);
+}
+function confetti() {
+  const box = document.createElement('div');
+  box.className = 'confetti';
+  const colors = ['#D9412B', '#E2A33B', '#F4A7B9', '#5C9E5A', '#2E4A7D'];
+  for (let i = 0; i < 40; i++) {
+    const s = document.createElement('i');
+    s.style.left = Math.random() * 100 + '%';
+    s.style.background = pick(colors);
+    s.style.animationDelay = Math.random() * 0.5 + 's';
+    s.style.transform = `rotate(${Math.random() * 360}deg)`;
+    box.appendChild(s);
+  }
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 2600);
+}
+
+// globální kliknutí
+document.addEventListener('click', (e) => {
+  const say = e.target.closest('[data-say]');
+  if (say) { speak(say.dataset.say); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { closeModal(); go(g.dataset.go); return; }
+  const jw = e.target.closest('.jw');
+  if (jw) jw.classList.toggle('reveal');
+});
+
+// =====================================================================
+//  ZÁMEK (PIN)
+// =====================================================================
+function pinPad(title, sub, onDone) {
+  let pin = '';
+  let busy = false;
+  root.innerHTML = `
+    <div class="lock">
+      ${KIKO}
+      <h1>${title}</h1>
+      <p class="muted">${sub}</p>
+      <div class="dots">${[0, 1, 2, 3].map(() => '<i></i>').join('')}</div>
+      <p class="err"></p>
+      <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map((n) => `<button ${n === '' ? 'disabled class="ghost"' : ''} data-n="${n}" ${n === '⌫' ? 'aria-label="Smazat"' : ''}>${n === '⌫' ? ic('delete') : n}</button>`).join('')}</div>
+    </div>`;
+  const dots = $$('.dots i', root), err = $('.err', root);
+  const draw = (msg = '') => { dots.forEach((d, i) => d.classList.toggle('on', i < pin.length)); err.textContent = msg; };
+  $$('.pad button[data-n]', root).forEach((b) => b.addEventListener('pointerdown', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const n = b.dataset.n;
+    if (n === '⌫') pin = pin.slice(0, -1);
+    else if (n !== '' && pin.length < 4) pin += n;
+    draw();
+    if (pin.length === 4) {
+      busy = true;
+      const ok = await onDone(pin);
+      busy = false;
+      if (!ok) { pin = ''; draw('Špatný kód, zkus to znovu.'); }
+    }
+  }));
+}
+function renderLock() {
+  pinPad('Vítej v dojo!', 'Zadej tajný kód, který ti dal táta.', async (pin) => {
+    const cfg = await tryPin(pin);
+    if (!cfg) return false;
+    localStorage.setItem(LS_CFG, JSON.stringify(cfg));
+    logEvent({ type: 'unlock' });
+    // nový telefon? zkus obnovit pokrok z tabulky
+    if (!Object.keys(S.items).length && cfg.endpoint) {
+      try {
+        const remote = await fetchRemoteState();
+        if (remote && remote.items && Object.keys(remote.items).length) {
+          S = migrate(remote); S.device = uid(); save();
+          toast('Pokrok obnoven z tabulky');
+        }
+      } catch (e) { /* offline */ }
+    }
+    go('map');
+    sync(true);
+    return true;
+  });
+}
+
+// =====================================================================
+//  MAPA CESTY
+// =====================================================================
+function renderMap() {
+  const due = dueItems().length;
+  const st = streak();
+  const r = rank(), nr = nextRank();
+  const doneToday = S.days.includes(today());
+  const nodes = UNITS.map((u, i) => {
+    const p = unitProgress(u);
+    const done = !!S.unitDone[u.n];
+    const open = unitUnlocked(u);
+    const cls = done ? 'done' : open ? 'open' : 'locked';
+    const off = ['0', '-60px', '0', '60px'][i % 4];
+    const isCur = open && !done;
+    return `<div class="node-wrap" style="--off:${off}">
+      <button class="node ${cls} ${isCur ? 'cur' : ''}" data-unit="${u.n}" style="--p:${Math.round(p * 100)}">
+        <span class="nk">${open ? u.kana[0] : ic('lock')}</span>
+      </button>
+      <div class="nlabel">${u.n}. ${u.title}${isCur ? ' <b>← tady</b>' : ''}</div>
+    </div>`;
+  }).join('');
+  const boss = bossUnlocked();
+  root.innerHTML = shell(`
+    <section class="hello">
+      ${KIKO}
+      <div class="bubble">${doneToday ? 'Dnes už máš splněno! Můžeš pokračovat, nebo si dát pauzu.' : pick(KIKO_LINES)}</div>
+    </section>
+    <section class="rankbar">
+      <div><span class="rk">${r.k}</span> ${r.cz}</div>
+      <div class="xpbar"><i style="width:${nr ? Math.round(((S.xp - r.xp) / (nr.xp - r.xp)) * 100) : 100}%"></i></div>
+      <div class="muted small">${nr ? `${S.xp} / ${nr.xp} XP do „${nr.cz}“` : `${S.xp} XP – nejvyšší hodnost!`}</div>
+    </section>
+    ${due >= 3 ? `<button class="review-card" data-review>
+      <span class="big">${ic('repeat')}</span><span><b>Trénink</b><br><span class="muted">${due} věcí čeká na zopakování · cca ${Math.max(2, Math.round(due / 4))} min</span></span>
+    </button>` : ''}
+    <h2 class="world">${WORLD.title}</h2>
+    <div class="path">${nodes}
+      <div class="node-wrap" style="--off:0">
+        <button class="node boss ${S.bossDone ? 'done' : boss ? 'open cur' : 'locked'}" data-boss style="--p:${S.bossDone ? 100 : 0}"><span class="nk">${ic('crown')}</span></button>
+        <div class="nlabel">Brána draka – závěrečná zkouška</div>
+      </div>
+      <div class="soon">Svět 2: Katakana – už brzy ${ic('flower-2')}</div>
+    </div>
+    <button class="linkbtn" data-wish>${ic('message-circle')} Vzkaz pro tátu a Clauda</button>
+    <p class="muted small center">Celkem tréninkových dní: ${S.days.length} · v řadě: ${st}</p>
+  `, 'map');
+  $$('[data-unit]').forEach((b) => b.onclick = () => openUnit(UNITS[+b.dataset.unit - 1]));
+  $('[data-boss]').onclick = () => {
+    if (!boss) return toast('Bránu otevřeš, až projdeš všech 11 lekcí.');
+    startLesson('boss');
+  };
+  const rv = $('[data-review]'); if (rv) rv.onclick = () => startLesson('review');
+  $('[data-wish]').onclick = openWish;
+}
+
+function openUnit(u) {
+  if (!unitUnlocked(u)) { toast(`Nejdřív dokonči lekci ${u.n - 1}.`); return; }
+  const p = Math.round(unitProgress(u) * 100);
+  const words = WORDS.filter((w) => w.u === u.n);
+  const sents = SENTENCES.filter((s) => s.u === u.n);
+  const done = !!S.unitDone[u.n];
+  const sh = modal(`
+    <h2>${u.n}. ${u.title}</h2>
+    <div class="kchips">${[...u.kana].map((k) => `<span class="kchip s${Math.max(0, Math.min(3, str('k:' + k)))} ${str('k:' + k) < 0 ? 'new' : ''}"><b>${k}</b><i>${KANA[k].r}</i></span>`).join('')}</div>
+    <p class="muted">${words.length} slovíček${sents.length ? ` · ${sents.length} vět` : ''} · pokrok ${p} %</p>
+    <div class="prog"><i style="width:${p}%"></i></div>
+    <p class="small muted">Odměna: karta <b>${CARD_BY_ID[u.card].k}</b> ${S.cards[u.card] ? ic('check') + ' získaná' : ''}</p>
+    <button class="btn primary wide" data-start>${done ? 'Procvičit znovu' : p > 0 ? 'Pokračovat' : 'Začít lekci'}</button>
+    <button class="btn wide ghost" data-close>Zavřít</button>`);
+  $('[data-start]', sh).onclick = () => { closeModal(); startLesson('unit', u); };
+  $('[data-close]', sh).onclick = closeModal;
+}
+
+function openWish() {
+  const sh = modal(`
+    <h2>${ic('message-circle')} Vzkaz</h2>
+    <p class="muted">Napiš, co tě baví, co ne, nebo jaká slova a věty chceš umět. Táta s Claudem podle toho appku vylepší.</p>
+    <textarea id="wish" rows="4" placeholder="Třeba: chci umět říct „jsem hladový“…"></textarea>
+    <button class="btn primary wide" data-send>Odeslat</button>`);
+  $('[data-send]', sh).onclick = () => {
+    const t = $('#wish', sh).value.trim();
+    if (!t) return;
+    logEvent({ type: 'wish', text: t });
+    save(); sync(true);
+    closeModal(); toast('Odesláno, díky!');
+  };
+}
+
+// =====================================================================
+//  LEKCE
+// =====================================================================
+let L = null;
+
+function newTarget() { const a = accuracy(); return a >= 0.9 ? 4 : a >= 0.75 ? 3 : 2; }
+
+function exercisesFor(id, phase) {
+  const [t] = splitId(id);
+  const s = str(id);
+  if (t === 'k') {
+    if (phase === 'new1') return { t: 'k2r', id };
+    if (phase === 'new2') return { t: pick(canSpeak() ? ['r2k', 'listen'] : ['r2k']), id };
+    const opts = s <= 1 ? ['k2r', 'r2k'] : ['r2k', 'k2r', 'trace'];
+    if (canSpeak() && s >= 1) opts.push('listen');
+    return { t: pick(opts), id };
+  }
+  if (t === 'w') {
+    if (phase === 'new1') return { t: 'w_meaning', id };
+    if (phase === 'new2') return { t: 'w_build', id };
+    const opts = s <= 1 ? ['w_meaning', 'w_cz2jp'] : ['w_build', 'w_cz2jp', 'w_meaning'];
+    if (canSpeak() && s >= 1) opts.push('w_listen');
+    return { t: pick(opts), id };
+  }
+  if (phase === 'new1') return { t: 's_build', id };
+  if (phase === 'new2') return { t: 's_meaning', id };
+  return { t: pick(['s_build', 's_build', 's_meaning']), id };
+}
+
+function reviewPick(n, maxUnit, exclude) {
+  const t = now();
+  const ids = Object.keys(S.items).filter((id) => itemExists(id) && !exclude.has(id) && itemUnit(id) <= maxUnit);
+  ids.sort((a, b) => {
+    const A = S.items[a], B = S.items[b];
+    const da = A.due <= t ? 0 : 1, db = B.due <= t ? 0 : 1;
+    if (da !== db) return da - db;
+    if (A.s !== B.s) return A.s - B.s;
+    return A.due - B.due;
+  });
+  // trochu náhody v pořadí, ať to není pořád stejné
+  return shuffle(ids.slice(0, n + 3)).slice(0, n);
+}
+
+function startLesson(mode, unit) {
+  const q = [];
+  const newIds = [];
+  const graded = () => q.filter((x) => !['intro', 'tip'].includes(x.t)).length;
+  if (mode === 'unit') {
+    if (unit.tip && !S.tips[unit.tip]) q.push({ t: 'tip', tip: unit.tip });
+    const kNew = [...unit.kana].filter((k) => !S.items['k:' + k]);
+    const target = newTarget() + (unit.n === 7 ? 1 : 0);
+    if (kNew.length) newIds.push(...kNew.slice(0, target).map((k) => 'k:' + k));
+    else {
+      const wNew = WORDS.filter((w) => w.u === unit.n && !S.items['w:' + w.id]);
+      if (wNew.length) newIds.push(...wNew.slice(0, Math.min(3, target)).map((w) => 'w:' + w.id));
+      else {
+        const sNew = SENTENCES.filter((s) => s.u === unit.n && !S.items['s:' + s.id]);
+        newIds.push(...sNew.slice(0, 2).map((s) => 's:' + s.id));
+      }
+    }
+    const later = [];
+    for (const id of newIds) {
+      const [t, key] = splitId(id);
+      if (t === 's' && SENT_BY_ID[key].tip && !S.tips[SENT_BY_ID[key].tip]) q.push({ t: 'tip', tip: SENT_BY_ID[key].tip });
+      q.push({ t: 'intro', id });
+      q.push(exercisesFor(id, 'new1'));
+      later.push(exercisesFor(id, 'new2'));
+    }
+    const exclude = new Set(newIds);
+    const nRev = Math.max(3, 10 - graded() - later.length);
+    // přednost mají věci z této lekce, pak starší
+    const fromUnit = reviewPick(Math.ceil(nRev * 0.6), unit.n, exclude).filter((id) => itemUnit(id) === unit.n);
+    fromUnit.forEach((id) => exclude.add(id));
+    const older = reviewPick(nRev - fromUnit.length, unit.n, exclude);
+    const rest = shuffle([...later, ...[...fromUnit, ...older].map((id) => exercisesFor(id, 'review'))]);
+    const kanaKnownCount = introducedKana().length + newIds.filter((x) => x.startsWith('k:')).length;
+    if (kanaKnownCount >= 4 && newIds.some((x) => x.startsWith('k:'))) rest.splice(Math.min(2, rest.length), 0, { t: 'match' });
+    q.push(...rest);
+    if (!newIds.length && !rest.length) q.push(...reviewPick(8, unit.n, new Set()).map((id) => exercisesFor(id, 'review')));
+  } else if (mode === 'review') {
+    const ids = reviewPick(10, 99, new Set());
+    q.push(...ids.map((id) => exercisesFor(id, 'review')));
+    if (introducedKana().length >= 4) q.splice(3, 0, { t: 'match' });
+  } else if (mode === 'boss') {
+    const all = Object.keys(S.items).filter(itemExists);
+    q.push(...shuffle(all).slice(0, 15).map((id) => exercisesFor(id, 'review')));
+  }
+  if (!q.length) { toast('Tady zatím není co procvičovat.'); return; }
+  L = {
+    id: uid(), mode, unit: unit ? unit.n : 0, q, i: 0, start: now(), exStart: now(),
+    correct: 0, wrong: 0, newIds, retried: new Set(), hint: false, answers: [], mistakesById: {},
+    total: q.filter((x) => !['intro', 'tip'].includes(x.t)).length,
+  };
+  history.pushState({ lesson: true }, '');
+  renderEx();
+}
+
+function lessonShell(body, foot = '') {
+  const pct = Math.round((L.i / L.q.length) * 100);
+  root.innerHTML = `
+  <div class="lesson">
+    <div class="ltop">
+      <button class="icon x" data-quit aria-label="Ukončit">${ic('x')}</button>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      ${L.mode === 'boss' ? `<span class="pill">${ic('crown')}</span>` : ''}
+    </div>
+    <div class="lbody">${body}</div>
+    <div class="lfoot">${foot}</div>
+  </div>`;
+  $('[data-quit]').onclick = confirmQuit;
+}
+
+function confirmQuit() {
+  const sh = modal(`<h2>Chceš skončit?</h2><p class="muted">V pohodě – všechno, co ses už naučil, zůstane uložené.</p>
+    <button class="btn primary wide" data-stay>Pokračovat v lekci</button><button class="btn wide ghost" data-leave>Skončit</button>`);
+  $('[data-stay]', sh).onclick = closeModal;
+  $('[data-leave]', sh).onclick = () => {
+    closeModal();
+    logLesson(false);
+    save(); sync();
+    L = null; go('map');
+  };
+}
+window.addEventListener('popstate', () => { if (L) { history.pushState({ lesson: true }, ''); confirmQuit(); } });
+
+function next() {
+  L.i++;
+  L.hint = false;
+  if (L.i >= L.q.length) return finishLesson();
+  renderEx();
+}
+
+function renderEx() {
+  const ex = L.q[L.i];
+  L.exStart = now();
+  const fn = EX[ex.t];
+  if (!fn) { next(); return; }
+  fn(ex);
+}
+
+function answer(ex, ok, info = {}) {
+  const ms = now() - L.exStart;
+  const ids = ex.ids || [ex.id];
+  for (const id of ids) {
+    const good = ex.perItem ? !ex.perItem[id] : ok;
+    grade(id, good);
+    if (!good) L.mistakesById[id] = (L.mistakesById[id] || 0) + 1;
+  }
+  if (ok) L.correct++; else L.wrong++;
+  L.answers.push({ ok });
+  logEvent({
+    type: 'answer', lesson: L.id, mode: L.mode, unit: L.unit, item: ex.id || ids.join(','), ex: ex.t,
+    ok: ok ? 1 : 0, ms, hint: L.hint ? 1 : 0, given: info.given || '', expected: info.expected || '', retry: ex.retry ? 1 : 0,
+  });
+  // chybnou otázku zopakujeme o kousek později (jednou)
+  if (!ok && ex.id && !L.retried.has(ex.id) && L.mode !== 'boss') {
+    L.retried.add(ex.id);
+    const pos = Math.min(L.q.length, L.i + 3);
+    L.q.splice(pos, 0, { ...exercisesFor(ex.id, 'review'), retry: true });
+  }
+  save();
+  beep(ok);
+  feedback(ok, info.explain || '', info.sayText);
+}
+
+const PRAISE = ['Správně!', 'Výborně!', 'Super!', 'すごい! Paráda!', 'Jako pravý nindža!', 'Přesně tak!', 'Trefa!'];
+const SOFT = ['Skoro!', 'Nevadí – tohle se ještě vrátí.', 'To se stává i mistrům.', 'V pohodě, zkusíme to znovu.'];
+function feedback(ok, explain, sayText) {
+  const foot = $('.lfoot');
+  foot.innerHTML = `<div class="fb ${ok ? 'ok' : 'bad'}">
+    <div class="fbh">${ok ? ic('circle-check') + ' ' + pick(PRAISE) : ic('lightbulb') + ' ' + pick(SOFT)}</div>
+    ${explain ? `<div class="fbx">${explain}</div>` : ''}
+    <button class="btn ${ok ? 'green' : 'orange'} wide" data-cont>Pokračovat</button></div>`;
+  $$('.lbody button.opt, .lbody .tile').forEach((b) => b.disabled = true);
+  $('[data-cont]').onclick = next;
+  if (sayText && !ok) speak(sayText);
+}
+
+const kanaExplain = (k) => `<span class="fbk">${k}</span> = <b>${KANA[k].r}</b><br><span class="small">${ic('lightbulb')} ${esc(KANA[k].m)}</span>`;
+const wordExplain = (w) => `${jp(w.jp, { force: true })} = <b>${esc(w.cz)}</b> ${wi(w)}`;
+const sentExplain = (s) => `${jpSentence(s, { force: true })}<br><b>${esc(s.cz)}</b>`;
+
+// --- výběr možností ---
+function kanaPool(k, n) {
+  const known = introducedKana().filter((x) => x !== k);
+  const conf = uniq(CONFUSE.filter((g) => g.includes(k)).join('').split('')).filter((c) => c !== k && known.includes(c));
+  let pool = uniq([...shuffle(conf), ...shuffle(known)]);
+  if (pool.length < n) {
+    const u = UNITS.find((x) => x.kana.includes(k));
+    pool = uniq([...pool, ...shuffle([...(u ? u.kana : '')].filter((c) => c !== k))]);
+  }
+  if (pool.length < n) pool = uniq([...pool, ...shuffle(BASE_KANA.filter((c) => c !== k))]);
+  return pool.slice(0, n);
+}
+function wordPool(w, n) {
+  let pool = shuffle(introducedWords().filter((x) => x.id !== w.id && x.cz !== w.cz));
+  if (pool.length < n) pool = uniq([...pool, ...shuffle(WORDS.filter((x) => x.u <= w.u && x.id !== w.id))]);
+  return pool.slice(0, n);
+}
+function choice(prompt, options, correctVal, onPick, optCls = '') {
+  const opts = shuffle(options);
+  lessonShell(`
+    <div class="prompt">${prompt}</div>
+    <div class="opts ${optCls}">${opts.map((o, i) => `<button class="opt" data-i="${i}">${o.html}</button>`).join('')}</div>
+  `, `<button class="btn ghost small" data-hint>${ic('lightbulb')} Nápověda</button>`);
+  $$('.opt').forEach((b) => b.onclick = () => {
+    const o = opts[+b.dataset.i];
+    const ok = o.val === correctVal;
+    b.classList.add(ok ? 'right' : 'wrong');
+    if (!ok) $$('.opt').forEach((x) => { if (opts[+x.dataset.i].val === correctVal) x.classList.add('right'); });
+    onPick(ok, o.val);
+  });
+}
+function hintBtn(html) {
+  const h = $('[data-hint]');
+  if (!h) return;
+  h.onclick = () => { L.hint = true; h.outerHTML = `<div class="hint">${html}</div>`; };
+}
+
+// --- jednotlivá cvičení ---
+const EX = {
+  tip(ex) {
+    const t = TIPS[ex.tip];
+    lessonShell(`<div class="card tipcard"><div class="tag">${ic('scroll-text')} Svitek moudrosti</div><h2>${esc(t.t)}</h2><p class="pre">${esc(t.x)}</p></div>`,
+      `<button class="btn primary wide" data-n>Rozumím!</button>`);
+    S.tips[ex.tip] = today(); save();
+    logEvent({ type: 'tip', tip: ex.tip, lesson: L.id });
+    $('[data-n]').onclick = next;
+  },
+  intro(ex) {
+    const [t, key] = splitId(ex.id);
+    introduce(ex.id); save();
+    let body = '';
+    if (t === 'k') {
+      const k = KANA[key];
+      body = `<div class="card intro"><div class="tag">${ic('sparkles')} Nový znak</div>
+        <div class="bigk">${key}</div><div class="rom">${k.r}</div>${speakBtn(key, true)}
+        <div class="mnemo">${ic('lightbulb')} ${esc(k.m)}</div></div>`;
+      setTimeout(() => speak(key), 300);
+    } else if (t === 'w') {
+      const w = WORD_BY_ID[key];
+      body = `<div class="card intro"><div class="tag">${ic('sparkles')} Nové slovo</div>
+        <div class="emoji">${wi(w)}</div><div class="wordbig">${jp(w.jp, { force: true })}</div>
+        <div class="cz">${esc(w.cz)}</div>${speakBtn(w.jp, true)}
+        <div class="small muted">${[...w.jp].map((c) => `${c} = ${KANA[c].r}`).join(' · ')}</div></div>`;
+      setTimeout(() => speak(w.jp), 300);
+    } else {
+      const s = SENT_BY_ID[key];
+      body = `<div class="card intro"><div class="tag">${ic('sparkles')} Nová věta</div>
+        <div class="sentbig">${s.p.map((p) => `<span class="sp">${jpPart(p, { force: true })}<small>${esc(PARTICLES[p] ? PARTICLES[p].cz : WORD_BY_JP[p].cz)}</small></span>`).join('')}</div>
+        <div class="cz">${esc(s.cz)}</div>${speakBtn(s.p.join(''), true)}</div>`;
+      setTimeout(() => speak(s.p.join('')), 300);
+    }
+    lessonShell(body, `<button class="btn primary wide" data-n>Mám to!</button>`);
+    $('[data-n]').onclick = next;
+  },
+  k2r(ex) {
+    const k = splitId(ex.id)[1];
+    const opts = [k, ...kanaPool(k, 3)].map((c) => ({ html: `<span class="romopt">${KANA[c].r}</span>`, val: c }));
+    choice(`<p class="q">Jak se čte tenhle znak?</p><div class="bigk">${k}</div>`, opts, k,
+      (ok, v) => answer(ex, ok, { given: v, expected: k, explain: kanaExplain(k), sayText: k }));
+    hintBtn(`${ic('lightbulb')} ${esc(KANA[k].m)}`);
+  },
+  r2k(ex) {
+    const k = splitId(ex.id)[1];
+    const opts = [k, ...kanaPool(k, 3)].map((c) => ({ html: `<span class="kopt">${c}</span>`, val: c }));
+    choice(`<p class="q">Který znak je „<b>${KANA[k].r}</b>“?</p>${speakBtn(k)}`, opts, k,
+      (ok, v) => answer(ex, ok, { given: v, expected: k, explain: kanaExplain(k), sayText: k }), 'grid2');
+    hintBtn(`${ic('lightbulb')} ${esc(KANA[k].m)}`);
+  },
+  listen(ex) {
+    const k = splitId(ex.id)[1];
+    const opts = [k, ...kanaPool(k, 3)].map((c) => ({ html: `<span class="kopt">${c}</span>`, val: c }));
+    choice(`<p class="q">Poslechni si a vyber znak</p>${speakBtn(k, true)}`, opts, k,
+      (ok, v) => answer(ex, ok, { given: v, expected: k, explain: kanaExplain(k), sayText: k }), 'grid2');
+    hintBtn(`Čte se „${KANA[k].r}“`);
+    setTimeout(() => speak(k), 300);
+  },
+  w_meaning(ex) {
+    const w = WORD_BY_ID[splitId(ex.id)[1]];
+    const opts = [w, ...wordPool(w, 3)].map((x) => ({ html: `${wi(x)} ${esc(x.cz)}`, val: x.id }));
+    choice(`<p class="q">Co znamená tohle slovo?</p><div class="wordbig">${jp(w.jp)}</div>${speakBtn(w.jp)}`, opts, w.id,
+      (ok, v) => answer(ex, ok, { given: v, expected: w.id, explain: wordExplain(w), sayText: w.jp }));
+    hintBtn(`Čte se „${romaji(w.jp, w)}“`);
+  },
+  w_cz2jp(ex) {
+    const w = WORD_BY_ID[splitId(ex.id)[1]];
+    const opts = [w, ...wordPool(w, 3)].map((x) => ({ html: jp(x.jp), val: x.id }));
+    choice(`<p class="q">Jak se japonsky řekne…</p><div class="czbig">${wi(w)} ${esc(w.cz)}</div>`, opts, w.id,
+      (ok, v) => answer(ex, ok, { given: v, expected: w.id, explain: wordExplain(w), sayText: w.jp }));
+    hintBtn(`Čte se „${romaji(w.jp, w)}“`);
+  },
+  w_listen(ex) {
+    const w = WORD_BY_ID[splitId(ex.id)[1]];
+    const opts = [w, ...wordPool(w, 3)].map((x) => ({ html: jp(x.jp), val: x.id }));
+    choice(`<p class="q">Poslechni si a vyber slovo</p>${speakBtn(w.jp, true)}`, opts, w.id,
+      (ok, v) => answer(ex, ok, { given: v, expected: w.id, explain: wordExplain(w), sayText: w.jp }));
+    hintBtn(`Znamená to: ${wi(w)} ${esc(w.cz)}`);
+    setTimeout(() => speak(w.jp), 300);
+  },
+  w_build(ex) {
+    const w = WORD_BY_ID[splitId(ex.id)[1]];
+    const chars = [...w.jp];
+    const extra = kanaPool(chars[0], 6).filter((c) => !chars.includes(c)).slice(0, Math.min(3, 6 - chars.length));
+    build(ex, `<p class="q">Slož slovo</p><div class="czbig">${wi(w)} ${esc(w.cz)}</div>`,
+      [...chars, ...extra].map((c) => ({ val: c, html: jp(c) })), chars, '',
+      { explain: wordExplain(w), sayText: w.jp });
+    hintBtn(`Čte se „${romaji(w.jp, w)}“`);
+  },
+  s_build(ex) {
+    const s = SENT_BY_ID[splitId(ex.id)[1]];
+    const extraP = shuffle(Object.keys(PARTICLES).filter((p) => !s.p.includes(p))).slice(0, 1);
+    const extraW = shuffle(introducedWords().filter((w) => !s.p.includes(w.jp) && w.u <= s.u)).slice(0, 1).map((w) => w.jp);
+    build(ex, `<p class="q">Slož japonskou větu</p><div class="czbig">${esc(s.cz)}</div>`,
+      [...s.p, ...extraP, ...extraW].map((p) => ({ val: p, html: jpPart(p) })), s.p, ' ',
+      { explain: sentExplain(s), sayText: s.p.join('') });
+    hintBtn(`Začíná slovem ${jpPart(s.p[0], { force: true })}. Sloveso / „mám rád“ je na konci.`);
+  },
+  s_meaning(ex) {
+    const s = SENT_BY_ID[splitId(ex.id)[1]];
+    let others = shuffle(introducedSentences().filter((x) => x.id !== s.id && x.cz !== s.cz));
+    if (others.length < 2) others = uniq([...others, ...shuffle(SENTENCES.filter((x) => x.id !== s.id && x.u <= s.u + 1))]);
+    const opts = [s, ...others.slice(0, 2)].map((x) => ({ html: esc(x.cz), val: x.id }));
+    choice(`<p class="q">Co znamená tahle věta?</p><div class="sentq">${jpSentence(s)}</div>${speakBtn(s.p.join(''))}`, opts, s.id,
+      (ok, v) => answer(ex, ok, { given: v, expected: s.id, explain: sentExplain(s), sayText: s.p.join('') }));
+    hintBtn(s.p.map((p) => `${p} = ${esc(PARTICLES[p] ? PARTICLES[p].cz : WORD_BY_JP[p].cz)}`).join('<br>'));
+  },
+  match(ex) {
+    const known = introducedKana();
+    const sel = shuffle(uniq([...L.newIds.filter((x) => x.startsWith('k:')).map((x) => x.slice(2)), ...shuffle(known)])).slice(0, 4);
+    if (sel.length < 3) { next(); return; }
+    ex.ids = sel.map((k) => 'k:' + k);
+    ex.perItem = {};
+    const left = shuffle(sel), right = shuffle(sel);
+    lessonShell(`<p class="q">Spoj dvojice</p>
+      <div class="match"><div class="col">${left.map((k) => `<button class="mt" data-side="l" data-k="${k}"><span class="kopt">${k}</span></button>`).join('')}</div>
+      <div class="col">${right.map((k) => `<button class="mt" data-side="r" data-k="${k}"><span class="romopt">${KANA[k].r}</span></button>`).join('')}</div></div>`);
+    let selL = null, selR = null, done = 0, errs = 0;
+    const tryPair = () => {
+      if (!selL || !selR) return;
+      const a = selL.dataset.k, b = selR.dataset.k;
+      if (a === b) {
+        selL.classList.add('matched'); selR.classList.add('matched');
+        selL.disabled = selR.disabled = true; done++;
+        speak(a);
+      } else {
+        errs++; ex.perItem['k:' + a] = 1; ex.perItem['k:' + b] = 1;
+        [selL, selR].forEach((x) => { x.classList.add('shake'); setTimeout(() => x.classList.remove('shake', 'sel'), 400); });
+      }
+      selL.classList.remove('sel'); selR.classList.remove('sel');
+      selL = selR = null;
+      if (done === sel.length) setTimeout(() => answer(ex, errs <= 1, { explain: errs ? `Chyb: ${errs}. Nevadí!` : 'Bez chyby!' }), 350);
+    };
+    $$('.mt').forEach((b) => b.onclick = () => {
+      if (b.dataset.side === 'l') { if (selL) selL.classList.remove('sel'); selL = b; } else { if (selR) selR.classList.remove('sel'); selR = b; }
+      b.classList.add('sel');
+      tryPair();
+    });
+  },
+  trace(ex) {
+    const k = splitId(ex.id)[1];
+    lessonShell(`<p class="q">Obtáhni znak <b>${k}</b> (${KANA[k].r})</p>
+      <div class="padwrap"><canvas class="guide"></canvas><canvas class="ink"></canvas></div>
+      <p class="small muted center">Kresli prstem přes šedý znak.</p>`,
+      `<div class="row"><button class="btn ghost" data-clear>Smazat</button><button class="btn primary" data-done>Hotovo</button></div>`);
+    const pad = makePad($('.padwrap'), k);
+    let tries = 0;
+    $('[data-clear]').onclick = () => pad.clear();
+    $('[data-done]').onclick = () => {
+      if (!pad.strokes.length) return toast('Nejdřív něco nakresli.');
+      const sc = traceScore(pad.strokes, k);
+      tries++;
+      S.stats.traces++;
+      logEvent({ type: 'trace', kana: k, score: sc.score, pass: sc.pass ? 1 : 0, lesson: L.id });
+      if (sc.pass || tries >= 2) answer(ex, sc.pass, { explain: `Shoda ${sc.score} %. ${kanaExplain(k)}` });
+      else { toast(`Shoda ${sc.score} % – zkus to ještě jednou, pomaleji.`); pad.clear(); }
+    };
+  },
+};
+
+function build(ex, prompt, tiles, answerVals, joiner, info) {
+  const bank = shuffle(tiles.map((t, i) => ({ ...t, key: i })));
+  const chosen = [];
+  lessonShell(`<div class="prompt">${prompt}</div>
+    <div class="answer" id="ans"></div>
+    <div class="bank" id="bank"></div>`,
+    `<div class="row"><button class="btn ghost small" data-hint>${ic('lightbulb')} Nápověda</button><button class="btn primary" data-check>Zkontrolovat</button></div>`);
+  const draw = () => {
+    $('#ans').innerHTML = chosen.length ? chosen.map((t) => `<button class="tile" data-key="${t.key}">${t.html}</button>`).join('') : '<span class="muted small">Klepej na kartičky dole</span>';
+    $('#bank').innerHTML = bank.map((t) => `<button class="tile ${chosen.includes(t) ? 'used' : ''}" data-key="${t.key}" ${chosen.includes(t) ? 'disabled' : ''}>${t.html}</button>`).join('');
+    $$('#ans .tile').forEach((b) => b.onclick = (e) => { e.stopPropagation(); const t = chosen.find((x) => x.key === +b.dataset.key); chosen.splice(chosen.indexOf(t), 1); draw(); });
+    $$('#bank .tile').forEach((b) => b.onclick = (e) => { e.stopPropagation(); const t = bank.find((x) => x.key === +b.dataset.key); if (!chosen.includes(t)) { chosen.push(t); draw(); } });
+  };
+  draw();
+  $('[data-check]').onclick = () => {
+    if (!chosen.length) return toast('Nejdřív slož odpověď.');
+    const given = chosen.map((t) => t.val);
+    const ok = given.join('|') === answerVals.join('|');
+    $('#ans').classList.add(ok ? 'right' : 'wrong');
+    answer(ex, ok, { given: given.join(joiner), expected: answerVals.join(joiner), ...info });
+  };
+}
+
+function logLesson(completed) {
+  const ms = now() - L.start;
+  S.stats.ms += ms;
+  logEvent({
+    type: 'lesson', lesson: L.id, mode: L.mode, unit: L.unit, start: new Date(L.start).toISOString(), ms,
+    total: L.total, correct: L.correct, wrong: L.wrong, newItems: L.newIds.join(' '), completed: completed ? 1 : 0,
+    quitAt: completed ? '' : `${L.i}/${L.q.length}`, accuracy: Math.round((L.correct / Math.max(1, L.correct + L.wrong)) * 100),
+    mistakes: Object.entries(L.mistakesById).map(([id, n]) => `${id}×${n}`).join(' '),
+  });
+}
+
+function awardCard(id) {
+  if (!id || S.cards[id]) return null;
+  S.cards[id] = today();
+  logEvent({ type: 'card', card: id });
+  return CARD_BY_ID[id];
+}
+
+function finishLesson() {
+  const graded = L.correct + L.wrong;
+  const perfect = L.wrong === 0 && graded >= 4;
+  const coins = L.correct * 2 + 10 + (perfect ? 10 : 0);
+  const xp = L.correct * 3 + 10;
+  S.coins += coins; S.xp += xp;
+  S.stats.lessons++;
+  if (perfect) S.stats.perfect++;
+  if (!S.days.includes(today())) S.days.push(today());
+  const newCards = [];
+  let bossResult = null;
+  if (L.mode === 'unit') {
+    const u = UNITS[L.unit - 1];
+    if (checkUnitDone(u)) { const c = awardCard(u.card); if (c) newCards.push(c); logEvent({ type: 'unit_done', unit: u.n }); }
+  }
+  if (L.mode === 'boss') {
+    bossResult = L.correct / Math.max(1, graded);
+    if (bossResult >= 0.8) { S.bossDone = true; const c = awardCard(WORLD.boss); if (c) newCards.push(c); }
+  }
+  const st = streak();
+  const milestones = [['bento', st >= 3], ['chouchin', st >= 7], ['ninja', S.stats.lessons >= 10], ['kendo', S.stats.correct >= 300], ['tsuki', S.stats.perfect >= 5], ['fuji', S.days.length >= 14]];
+  for (const [id, cond] of milestones) if (cond) { const c = awardCard(id); if (c) newCards.push(c); }
+  logLesson(true);
+  const learned = L.newIds.map((id) => itemLabel(id));
+  const lessonId = L.id;
+  const acc = Math.round((L.correct / Math.max(1, graded)) * 100);
+  save();
+  sync();
+  L = null;
+  if (newCards.length || perfect) confetti();
+  root.innerHTML = `
+  <div class="result">
+    ${KIKO}
+    <h1>${bossResult !== null ? (bossResult >= 0.8 ? ic('crown') + ' Brána draka otevřena!' : 'Skoro! Drak počká.') : perfect ? 'Bez jediné chyby! ' + ic('star') : 'Lekce hotová! ' + ic('party-popper')}</h1>
+    <div class="resstats">
+      <div><b>${acc} %</b><span>správně</span></div>
+      <div><b>+${coins}</b><span>${ic('coins')} mincí</span></div>
+      <div><b>+${xp}</b><span>XP</span></div>
+    </div>
+    ${learned.length ? `<div class="card"><p class="small muted">Nově umíš:</p><div class="learned">${learned.map((l) => `<span>${l.jp} <i>${esc(l.cz || l.r)}</i></span>`).join('')}</div></div>` : ''}
+    ${newCards.map((c) => `<div class="newcard"><div class="tag">${ic('layers')} Nová karta!</div><div class="ck">${c.k}</div><div>${c.j} · ${esc(c.cz)}</div></div>`).join('')}
+    <div class="card mood">
+      <p>Jak tě to bavilo?</p>
+      <div class="moods"><button data-mood="3" aria-label="Bavilo mě to">${ic('laugh')}</button><button data-mood="2" aria-label="Dobré">${ic('smile')}</button><button data-mood="1" aria-label="Nic moc">${ic('frown')}</button></div>
+      <textarea id="fbtext" rows="2" placeholder="Chceš něco vzkázat? (nepovinné)"></textarea>
+    </div>
+    <button class="btn primary wide" data-home>Zpět na cestu</button>
+  </div>`;
+  let mood = 0;
+  $$('[data-mood]').forEach((b) => b.onclick = () => { mood = +b.dataset.mood; $$('[data-mood]').forEach((x) => x.classList.toggle('on', x === b)); });
+  $('[data-home]').onclick = () => {
+    const t = $('#fbtext').value.trim();
+    if (mood || t) { logEvent({ type: 'feedback', lesson: lessonId, mood, text: t }); save(); sync(true); }
+    go('map');
+  };
+}
+
+// =====================================================================
+//  KRESLENÍ – obtahování a rozpoznávání
+// =====================================================================
+const JFONT = '"Zen Maru Gothic", "Noto Sans JP", sans-serif';
+function drawGlyph(ctx, ch, size, color, extraStroke = 0) {
+  ctx.save();
+  ctx.font = `500 ${Math.round(size * 0.78)}px ${JFONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = color; ctx.strokeStyle = color;
+  if (extraStroke) { ctx.lineWidth = extraStroke; ctx.lineJoin = 'round'; ctx.strokeText(ch, size / 2, size * 0.53); }
+  ctx.fillText(ch, size / 2, size * 0.53);
+  ctx.restore();
+}
+function drawStrokes(ctx, strokes, size, width, color = '#000') {
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.lineWidth = width; ctx.strokeStyle = color;
+  for (const st of strokes) {
+    ctx.beginPath();
+    st.forEach((p, i) => (i ? ctx.lineTo(p[0] * size, p[1] * size) : ctx.moveTo(p[0] * size, p[1] * size)));
+    if (st.length === 1) ctx.lineTo(st[0][0] * size + 0.1, st[0][1] * size);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function makePad(wrap, guideChar) {
+  const guide = $('.guide', wrap), ink = $('.ink', wrap);
+  const dpr = window.devicePixelRatio || 1;
+  const size = wrap.clientWidth;
+  for (const c of [guide, ink]) { c.width = size * dpr; c.height = size * dpr; c.style.width = c.style.height = size + 'px'; }
+  const g = guide.getContext('2d'), k = ink.getContext('2d');
+  g.scale(dpr, dpr); k.scale(dpr, dpr);
+  const drawGuide = () => {
+    g.clearRect(0, 0, size, size);
+    g.strokeStyle = 'rgba(0,0,0,.08)'; g.setLineDash([6, 6]);
+    g.beginPath(); g.moveTo(size / 2, 0); g.lineTo(size / 2, size); g.moveTo(0, size / 2); g.lineTo(size, size / 2); g.stroke();
+    g.setLineDash([]);
+    if (guideChar) drawGlyph(g, guideChar, size, 'rgba(46,74,125,.18)');
+  };
+  document.fonts.load(`80px "Zen Maru Gothic"`, guideChar || 'あ').then(drawGuide, drawGuide);
+  drawGuide();
+  const pad = { strokes: [], clear() { pad.strokes = []; k.clearRect(0, 0, size, size); } };
+  let cur = null;
+  const pos = (e) => { const r = ink.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+  ink.onpointerdown = (e) => { ink.setPointerCapture(e.pointerId); cur = [pos(e)]; pad.strokes.push(cur); };
+  ink.onpointermove = (e) => {
+    if (!cur) return;
+    cur.push(pos(e));
+    k.clearRect(0, 0, size, size);
+    drawStrokes(k, pad.strokes, size, size * 0.05, '#1F2A44');
+  };
+  ink.onpointerup = ink.onpointercancel = () => { if (cur) drawStrokes(k, pad.strokes, size, size * 0.05, '#1F2A44'); cur = null; };
+  return pad;
+}
+function maskOf(drawFn, W) {
+  const c = document.createElement('canvas'); c.width = c.height = W;
+  const ctx = c.getContext('2d'); drawFn(ctx);
+  const d = ctx.getImageData(0, 0, W, W).data;
+  const m = new Uint8Array(W * W);
+  for (let i = 0; i < W * W; i++) m[i] = d[i * 4 + 3] > 60 ? 1 : 0;
+  return m;
+}
+function traceScore(strokes, ch) {
+  const W = 100;
+  const glyph = maskOf((c) => drawGlyph(c, ch, W, '#000'), W);
+  const glyphFat = maskOf((c) => drawGlyph(c, ch, W, '#000', W * 0.08), W);
+  const userFat = maskOf((c) => drawStrokes(c, strokes, W, W * 0.14), W);
+  const userThin = maskOf((c) => drawStrokes(c, strokes, W, W * 0.04), W);
+  let g = 0, gc = 0, u = 0, uc = 0;
+  for (let i = 0; i < W * W; i++) {
+    if (glyph[i]) { g++; if (userFat[i]) gc++; }
+    if (userThin[i]) { u++; if (glyphFat[i]) uc++; }
+  }
+  const coverage = g ? gc / g : 0, precision = u ? uc / u : 0;
+  const score = Math.round(100 * (0.6 * coverage + 0.4 * precision));
+  return { score, pass: coverage >= 0.72 && precision >= 0.65, coverage, precision };
+}
+// rozpoznávání volného kreslení (jednoduché porovnání tvarů)
+const GRID = 20;
+function toGrid(drawFn, W = 120) {
+  const c = document.createElement('canvas'); c.width = c.height = W;
+  const ctx = c.getContext('2d'); drawFn(ctx);
+  const d = ctx.getImageData(0, 0, W, W).data;
+  let x0 = W, y0 = W, x1 = -1, y1 = -1;
+  for (let y = 0; y < W; y++) for (let x = 0; x < W; x++) if (d[(y * W + x) * 4 + 3] > 40) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1, side = Math.max(bw, bh);
+  const g = document.createElement('canvas'); g.width = g.height = GRID;
+  const gx = g.getContext('2d');
+  gx.filter = 'blur(1px)';
+  const sc = (GRID - 4) / side;
+  gx.drawImage(c, x0, y0, bw, bh, 2 + (side - bw) * sc / 2, 2 + (side - bh) * sc / 2, bw * sc, bh * sc);
+  const gd = gx.getImageData(0, 0, GRID, GRID).data;
+  const v = new Float32Array(GRID * GRID);
+  let mean = 0;
+  for (let i = 0; i < v.length; i++) { v[i] = gd[i * 4 + 3] / 255; mean += v[i]; }
+  mean /= v.length;
+  let n = 0;
+  for (let i = 0; i < v.length; i++) { v[i] -= mean; n += v[i] * v[i]; }
+  n = Math.sqrt(n) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= n;
+  return v;
+}
+let TEMPLATES = null;
+function templates() {
+  if (TEMPLATES) return TEMPLATES;
+  TEMPLATES = BASE_KANA.map((k) => ({ k, v: toGrid((c) => drawGlyph(c, k, 120, '#000')) }));
+  return TEMPLATES;
+}
+function recognize(strokes) {
+  const v = toGrid((c) => drawStrokes(c, strokes, 120, 120 * 0.06));
+  if (!v) return [];
+  return templates().map((t) => {
+    let s = 0; for (let i = 0; i < v.length; i++) s += v[i] * t.v[i];
+    return { k: t.k, s };
+  }).sort((a, b) => b.s - a.s).slice(0, 3);
+}
+
+// =====================================================================
+//  ZNAKY – tabulka, obtahování, kreslení
+// =====================================================================
+const GOJUON = [
+  'あいうえお', 'かきくけこ', 'さしすせそ', 'たちつてと', 'なにぬねの', 'はひふへほ', 'まみむめも', 'や ゆ よ', 'らりるれろ', 'わ   を', 'ん    ',
+];
+const DAKU_ROWS = ['がぎぐげご', 'ざじずぜぞ', 'だ  でど', 'ばびぶべぼ', 'ぱぴぷぺぽ'];
+let kanaTab = 'table';
+function renderKana() {
+  const cell = (k) => {
+    if (k === ' ') return '<span class="kc empty"></span>';
+    const s = str('k:' + k);
+    return `<button class="kc s${Math.max(0, Math.min(3, s))} ${s < 0 ? 'new' : ''}" data-k="${k}"><b>${k}</b><i>${KANA[k].r}</i></button>`;
+  };
+  let body = '';
+  if (kanaTab === 'table') {
+    body = `<p class="muted small">Barva ukazuje, jak dobře znak umíš: šedá = ještě ne, zelená = mistr. Klepni na znak.</p>
+      <div class="ktable">${GOJUON.map((r) => [...r.padEnd(5, ' ')].map(cell).join('')).join('')}</div>
+      <h3>Znělé znaky ゛゜</h3>
+      <div class="ktable">${DAKU_ROWS.map((r) => [...r.padEnd(5, ' ')].map(cell).join('')).join('')}</div>`;
+  } else if (kanaTab === 'trace') {
+    const known = introducedKana();
+    const list = known.length ? known : [...'あいうえお'];
+    body = `<p class="muted small">Vyber znak a obtáhni ho prstem.</p>
+      <div class="kchips pickable">${list.map((k) => `<button class="kchip" data-tk="${k}"><b>${k}</b><i>${KANA[k].r}</i></button>`).join('')}</div>
+      <div id="tracebox"></div>`;
+  } else {
+    body = `<p class="muted small">Nakresli jakýkoli znak (nebo cokoli!) a Kiko zkusí uhodnout, kterému znaku hiragany se podobá.</p>
+      <div class="padwrap free"><canvas class="guide"></canvas><canvas class="ink"></canvas></div>
+      <div class="row"><button class="btn ghost" data-clear>Smazat</button><button class="btn primary" data-guess>Co to je?</button></div>
+      <div id="guess"></div>`;
+  }
+  root.innerHTML = shell(`
+    <div class="seg">${[['table', 'Tabulka'], ['trace', 'Obtahování'], ['draw', 'Kreslení']].map(([k, t]) => `<button class="${kanaTab === k ? 'on' : ''}" data-tab="${k}">${t}</button>`).join('')}</div>
+    ${body}`, 'kana');
+  $$('[data-tab]').forEach((b) => b.onclick = () => { kanaTab = b.dataset.tab; renderKana(); });
+  $$('[data-k]').forEach((b) => b.onclick = () => kanaDetail(b.dataset.k));
+  if (kanaTab === 'trace') {
+    $$('[data-tk]').forEach((b) => b.onclick = () => {
+      $$('[data-tk]').forEach((x) => x.classList.toggle('on', x === b));
+      openTrace(b.dataset.tk, $('#tracebox'));
+    });
+  }
+  if (kanaTab === 'draw') {
+    const pad = makePad($('.padwrap'), null);
+    $('[data-clear]').onclick = () => { pad.clear(); $('#guess').innerHTML = ''; };
+    $('[data-guess]').onclick = () => {
+      if (!pad.strokes.length) return toast('Nejdřív něco nakresli.');
+      document.fonts.load(`80px "Zen Maru Gothic"`, 'あ').then(() => {
+        const res = recognize(pad.strokes);
+        if (!res.length) return;
+        const pct = (s) => Math.max(1, Math.min(99, Math.round((s - 0.2) / 0.7 * 100)));
+        $('#guess').innerHTML = `<div class="card"><p>${KIKO_GUESS(res[0].s)}</p><div class="guesses">${res.map((r) => `<button class="guessk" data-k2="${r.k}"><b>${r.k}</b><i>${KANA[r.k].r}</i><small>${pct(r.s)} %</small></button>`).join('')}</div></div>`;
+        $$('[data-k2]').forEach((b) => b.onclick = () => kanaDetail(b.dataset.k2));
+        logEvent({ type: 'draw', guesses: res.map((r) => `${r.k}:${pct(r.s)}`).join(' ') });
+        save();
+      });
+    };
+  }
+}
+const KIKO_GUESS = (s) => (s > 0.75 ? 'Tohle poznám hned! Je to:' : s > 0.55 ? 'Myslím, že je to:' : 'Hmm, těžké… nejvíc se to podobá:');
+function openTrace(k, box) {
+  box.innerHTML = `<div class="card center"><div class="tracehead"><span class="fbk">${k}</span> = <b>${KANA[k].r}</b> ${speakBtn(k)}</div>
+    <div class="padwrap"><canvas class="guide"></canvas><canvas class="ink"></canvas></div>
+    <div class="row"><button class="btn ghost" data-clear2>Smazat</button><button class="btn primary" data-done2>Hotovo</button></div>
+    <p class="small muted">${ic('lightbulb')} ${esc(KANA[k].m)}</p></div>`;
+  const pad = makePad($('.padwrap', box), k);
+  $('[data-clear2]', box).onclick = () => pad.clear();
+  $('[data-done2]', box).onclick = () => {
+    if (!pad.strokes.length) return toast('Nejdřív něco nakresli.');
+    const sc = traceScore(pad.strokes, k);
+    S.stats.traces++;
+    logEvent({ type: 'trace', kana: k, score: sc.score, pass: sc.pass ? 1 : 0, lesson: '' });
+    if (sc.pass) { S.coins += 1; toast(`Výborně! Shoda ${sc.score} % · +1 mince`); beep(true); } else toast(`Shoda ${sc.score} % – zkus to ještě jednou.`);
+    save(); pad.clear();
+  };
+}
+function kanaDetail(k) {
+  const s = str('k:' + k);
+  const words = WORDS.filter((w) => w.jp.includes(k) && str('w:' + w.id) >= 0).slice(0, 4);
+  const sh = modal(`<div class="center">
+    <div class="bigk">${k}</div><div class="rom">${KANA[k].r}</div>${speakBtn(k, true)}
+    <div class="mnemo">${ic('lightbulb')} ${esc(KANA[k].m)}</div>
+    <p class="small muted">${s < 0 ? `Tenhle znak tě čeká v lekci ${KANA_UNIT[k]}.` : `Úroveň: ${ic('star', 'lvl').repeat(Math.min(s, 5)) || 'začátek'}`}</p>
+    ${words.length ? `<p class="small">Slova: ${words.map((w) => `${w.jp} (${w.cz})`).join(', ')}</p>` : ''}
+    <button class="btn wide" data-tr>${ic('pen-line')} Obtáhnout</button>
+    <button class="btn ghost wide" data-close>Zavřít</button></div>`);
+  speak(k);
+  $('[data-close]', sh).onclick = closeModal;
+  $('[data-tr]', sh).onclick = () => { closeModal(); kanaTab = 'trace'; renderKana(); openTrace(k, $('#tracebox')); };
+}
+
+// =====================================================================
+//  DÍLNA – vlastní věty
+// =====================================================================
+let wsSel = { tpl: 'suki', word: null };
+function renderWorkshop() {
+  const known = introducedWords();
+  const tplOpen = (t) => str('w:' + t.need) >= 0;
+  const tpl = WORKSHOP.find((t) => t.id === wsSel.tpl && tplOpen(t)) || WORKSHOP.find(tplOpen);
+  let body;
+  if (!tpl) {
+    body = `<div class="card center">${KIKO}<p>Dílnu odemkneš ve 3. lekci, až se naučíš slovo <b>すき</b> (mít rád). Pak tu budeš skládat vlastní japonské věty!</p></div>`;
+  } else {
+    const cands = known.filter((w) => tpl.cats.includes(w.c) && (!tpl.needKam || w.kam));
+    const w = wsSel.word && cands.find((x) => x.id === wsSel.word);
+    const parts = tpl.p.map((p) => (p === '[X]' ? (w ? w.jp : null) : p));
+    const czText = w ? tpl.cz.replace('{ak}', w.ak || w.cz).replace('{kam}', w.kam || w.cz) : '';
+    body = `
+      <p class="muted small">Vyber vzor a doplň slovo. Postavíš vlastní japonskou větu!</p>
+      <div class="tpls">${WORKSHOP.map((t) => `<button class="tpl ${t === tpl ? 'on' : ''} ${tplOpen(t) ? '' : 'lockd'}" data-tpl="${t.id}">
+        ${tplOpen(t) ? t.p.map((p) => (p === '[X]' ? '＿' : p)).join(' ') : ic('lock') + ' ' + WORD_BY_ID[t.need].jp}</button>`).join('')}</div>
+      <div class="card wsresult">
+        <div class="wsline">${parts.map((p) => (p ? jpPart(p, { force: true }) : '<span class="slot">?</span>')).join('')}</div>
+        ${w ? `<div class="cz">${esc(czText)}</div>${speakBtn(parts.join(''), true)}<button class="btn small" data-save>${ic('star')} Uložit do mých vět</button>` : '<p class="muted">Vyber slovo dole</p>'}
+      </div>
+      <div class="wsgrid">${cands.length ? cands.map((x) => `<button class="wsw ${w === x ? 'on' : ''}" data-w="${x.id}"><span>${wi(x)}</span>${jp(x.jp)}<small>${esc(x.cz)}</small></button>`).join('') : '<p class="muted small">Zatím nemáš slova, která se sem hodí – přijdou v dalších lekcích.</p>'}</div>
+      ${S.workshop.length ? `<h3>${ic('star')} Moje věty</h3><div class="mylist">${S.workshop.slice().reverse().slice(0, 20).map((s) => `<div class="mys"><span>${esc(s.jp)}</span><small>${esc(s.cz)}</small>${speakBtn(s.jp.replace(/ /g, ''))}</div>`).join('')}</div>` : ''}`;
+  }
+  root.innerHTML = shell(body, 'workshop');
+  $$('[data-tpl]').forEach((b) => b.onclick = () => {
+    const t = WORKSHOP.find((x) => x.id === b.dataset.tpl);
+    if (!tplOpen(t)) return toast(`Odemkneš, až se naučíš slovo ${WORD_BY_ID[t.need].jp} (${WORD_BY_ID[t.need].cz}).`);
+    wsSel = { tpl: t.id, word: null }; renderWorkshop();
+  });
+  $$('[data-w]').forEach((b) => b.onclick = () => {
+    wsSel.word = b.dataset.w; renderWorkshop();
+    const t = WORKSHOP.find((x) => x.id === wsSel.tpl) || tpl;
+    speak(t.p.map((p) => (p === '[X]' ? WORD_BY_ID[wsSel.word].jp : p)).join(''));
+  });
+  const sv = $('[data-save]');
+  if (sv) sv.onclick = () => {
+    const w = WORD_BY_ID[wsSel.word];
+    const parts = tpl.p.map((p) => (p === '[X]' ? w.jp : p));
+    const cz = tpl.cz.replace('{ak}', w.ak || w.cz).replace('{kam}', w.kam || w.cz);
+    S.workshop.push({ jp: parts.join(' '), cz, tpl: tpl.id, word: w.id, d: today() });
+    S.coins += 2;
+    logEvent({ type: 'workshop', tpl: tpl.id, word: w.id, jp: parts.join(' '), cz });
+    save(); toast('Uloženo! +2 mince'); renderWorkshop();
+  };
+}
+
+// =====================================================================
+//  SBÍRKA KARET
+// =====================================================================
+function cardHow(c) {
+  if (c.how) return c.how;
+  const u = UNITS.find((x) => x.card === c.id);
+  if (u) return `dokonči lekci ${u.n}`;
+  if (c.id === WORLD.boss) return 'projdi Bránou draka';
+  return '';
+}
+function renderCards() {
+  const n = Object.keys(S.cards).length;
+  root.innerHTML = shell(`
+    <p class="muted small">Máš ${n} z ${CARDS.length} karet. Klepni na kartu.</p>
+    <div class="cards">${CARDS.map((c) => S.cards[c.id]
+      ? `<button class="ccard" data-c="${c.id}"><span class="ck">${c.k}</span><span class="cn">${esc(c.cz)}</span></button>`
+      : `<button class="ccard locked" data-c="${c.id}"><span class="ck">？</span><span class="cn">${esc(cardHow(c))}</span></button>`).join('')}</div>`, 'cards');
+  $$('[data-c]').forEach((b) => b.onclick = () => {
+    const c = CARD_BY_ID[b.dataset.c];
+    if (!S.cards[c.id]) return toast(`Tuhle kartu získáš: ${cardHow(c)}.`);
+    const sh = modal(`<div class="center bigcard"><div class="ck">${c.k}</div><div class="cj">${jp(c.j, { force: true })}</div>
+      <h2>${esc(c.cz)}</h2>${speakBtn(c.j, true)}<p>${esc(c.f)}</p><p class="small muted">Získáno ${S.cards[c.id]}</p>
+      <button class="btn ghost wide" data-close>Zavřít</button></div>`);
+    $('[data-close]', sh).onclick = closeModal;
+  });
+}
+
+// =====================================================================
+//  OBCHOD
+// =====================================================================
+function renderShop() {
+  root.innerHTML = shell(`
+    <p class="muted small">Mince dostáváš za každou správnou odpověď a lekci. Nikdy o ně nepřijdeš kvůli chybám – utratit je můžeš jen tady za vzhled dojo.</p>
+    <div class="shop">${THEMES.map((t) => {
+      const own = S.owned.includes(t.id), on = S.theme === t.id;
+      return `<div class="shopitem theme-prev" data-prev="${t.id}">
+        <div class="prev"></div>
+        <div class="si"><b>${esc(t.cz)}</b><br>${on ? '<span class="muted">Používáš</span>' : own ? `<button class="btn small" data-use="${t.id}">Použít</button>` : `<button class="btn small ${S.coins >= t.price ? 'primary' : ''}" data-buy="${t.id}">${ic('coins')} ${t.price}</button>`}</div>
+      </div>`;
+    }).join('')}</div>`, 'shop');
+  $$('[data-use]').forEach((b) => b.onclick = () => { S.theme = b.dataset.use; save(); logEvent({ type: 'theme', theme: S.theme }); renderShop(); });
+  $$('[data-buy]').forEach((b) => b.onclick = () => {
+    const t = THEMES.find((x) => x.id === b.dataset.buy);
+    if (S.coins < t.price) return toast(`Ještě ti chybí ${t.price - S.coins} mincí. Pár lekcí a máš to!`);
+    S.coins -= t.price; S.owned.push(t.id); S.theme = t.id;
+    logEvent({ type: 'buy', theme: t.id, price: t.price });
+    save(); confetti(); renderShop();
+  });
+}
+
+// =====================================================================
+//  RODIČOVSKÁ SEKCE
+// =====================================================================
+let parentOk = false;
+function renderParentGate() {
+  if (parentOk || !window.ENC_CONFIG) return renderParent();
+  pinPad('Pro rodiče', 'Zadej rodičovský kód.', async (pin) => {
+    const c = await tryPin(pin);
+    if (!c) return false;
+    parentOk = true; renderParent(); return true;
+  });
+}
+function renderParent() {
+  const sm = buildSummary();
+  const cfg = getCfg();
+  const q = getQueue();
+  root.innerHTML = shell(`
+    <h2>${ic('settings')} Nastavení a přehled</h2>
+    <div class="card">
+      <h3>Přehled</h3>
+      <div class="kv"><span>Aktuální lekce</span><b>${sm.currentUnit}. ${esc(sm.currentUnitTitle)} (${sm.currentUnitProgress} %)</b></div>
+      <div class="kv"><span>Znaky (zavedené / pevně umí)</span><b>${sm.kanaIntroduced} / ${sm.kanaMastered} z ${sm.kanaTotal}</b></div>
+      <div class="kv"><span>Slova / věty</span><b>${sm.wordsIntroduced} / ${sm.sentencesIntroduced}</b></div>
+      <div class="kv"><span>Lekcí celkem / minut</span><b>${sm.lessons} / ${sm.minutes}</b></div>
+      <div class="kv"><span>Úspěšnost (posledních 40)</span><b>${sm.accuracyRecent} %</b></div>
+      <div class="kv"><span>Dny tréninku / v řadě</span><b>${sm.trainingDays} / ${sm.streak}</b></div>
+    </div>
+    <div class="card">
+      <h3>Synchronizace s Google tabulkou</h3>
+      <div class="kv"><span>Stav</span><b>${cfg && cfg.endpoint ? ic('circle-check') + ' nastaveno' : ic('triangle-alert') + ' není nastaveno'}</b></div>
+      <div class="kv"><span>Poslední odeslání</span><b>${S.lastSync ? new Date(S.lastSync).toLocaleString('cs-CZ') : 'zatím nikdy'}</b></div>
+      <div class="kv"><span>Čeká na odeslání</span><b>${q.length} záznamů</b></div>
+      ${S.syncError ? `<p class="err small">Poslední chyba: ${esc(S.syncError)}</p>` : ''}
+      <button class="btn wide" data-sync>${ic('refresh-cw')} Odeslat teď</button>
+      <button class="btn wide ghost" data-restore>${ic('cloud-download')} Obnovit pokrok z tabulky</button>
+    </div>
+    <div class="card">
+      <h3>Nastavení</h3>
+      <label class="kv"><span>Romaji pod znaky</span>
+        <select id="romaji"><option value="auto">Jen u neznámých znaků</option><option value="always">Vždy</option></select></label>
+      <label class="kv"><span>Zvuk</span><input type="checkbox" id="sound" ${S.settings.sound ? 'checked' : ''}></label>
+      <p class="small muted">Japonský hlas: ${JA_VOICE ? ic('circle-check') + ' ' + esc(JA_VOICE.name) : ic('triangle-alert') + ' v tomto zařízení chybí (v Androidu: Nastavení → Systém → Jazyky → Převod textu na řeč → nainstalovat japonštinu)'}</p>
+    </div>
+    <div class="card">
+      <h3>Záloha</h3>
+      <button class="btn wide" data-export>${ic('save')} Stáhnout zálohu (soubor)</button>
+      <label class="btn wide ghost filebtn">${ic('folder-open')} Nahrát zálohu<input type="file" id="importf" accept=".json" hidden></label>
+    </div>
+    <p class="small muted center">Verze ${APP_VERSION} · zařízení ${S.device}</p>
+    <button class="btn ghost wide" data-go="map">← Zpět</button>
+  `, '');
+  $('#romaji').value = S.settings.romaji;
+  $('#romaji').onchange = (e) => { S.settings.romaji = e.target.value; save(); logEvent({ type: 'setting', romaji: e.target.value }); };
+  $('#sound').onchange = (e) => { S.settings.sound = e.target.checked; save(); };
+  $('[data-sync]').onclick = async () => { toast('Odesílám…'); const ok = await sync(true); toast(ok ? 'Odesláno' : 'Nepovedlo se – zkus to později.'); renderParent(); };
+  $('[data-restore]').onclick = async () => {
+    try {
+      const r = await fetchRemoteState();
+      if (!r) return toast('V tabulce zatím nic není.');
+      const nR = Object.keys(r.items || {}).length, nL = Object.keys(S.items).length;
+      if (!confirm(`V tabulce je pokrok s ${nR} naučenými věcmi (tady je ${nL}). Nahradit pokrok v tomto zařízení?`)) return;
+      const dev = S.device; S = migrate(r); S.device = dev; save(); toast('Obnoveno'); renderParent();
+    } catch (e) { toast('Nepovedlo se načíst.'); }
+  };
+  $('[data-export]').onclick = () => {
+    const blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `dojo-zaloha-${today()}.json`; a.click();
+  };
+  $('#importf').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      if (!data.items) throw new Error('bad');
+      if (!confirm('Nahradit pokrok v tomto zařízení zálohou?')) return;
+      const dev = S.device; S = migrate(data); S.device = dev; save(); toast('Záloha nahrána'); renderParent();
+    } catch (err) { toast('Tohle není platná záloha.'); }
+  };
+}
+
+// =====================================================================
+//  START
+// =====================================================================
+window.addEventListener('error', (e) => { try { logEvent({ type: 'error', msg: String(e.message).slice(0, 300), src: `${e.filename}:${e.lineno}` }); } catch (x) { /* nic */ } });
+let visibleSince = now();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    logEvent({ type: 'session', ms: now() - visibleSince, view: L ? 'lesson' : view });
+    save(); sync();
+  } else { visibleSince = now(); sync(); }
+});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: JA_VOICE ? 1 : 0 });
+render();
+setTimeout(() => sync(), 2000);

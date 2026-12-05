@@ -1,0 +1,8 @@
+private/
+.DS_Store
+node_modules/
+
+# jen lokálně (popisují rodinu / nastavení)
+CLAUDE.md
+NAVOD.md
+.claude/
