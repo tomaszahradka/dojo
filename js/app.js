@@ -1,15 +1,19 @@
 'use strict';
 // =====================================================================
 //  Lumírovo dojo – aplikace
-//  Pokrok se ukládá do localStorage (klíč dojo.state) a odesílá do Google
-//  tabulky. Při změnách NIKDY neměň formát existujících položek – jen
+//  Každý profil má pokrok v localStorage (klíč dojo.state.<profil>) a odesílá
+//  ho do Google tabulky. Při změnách NIKDY neměň formát existujících položek – jen
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.1.0';
-const LS_STATE = 'dojo.state';
-const LS_QUEUE = 'dojo.queue';
-const LS_CFG = 'dojo.cfg';
+const APP_VERSION = '1.2.0';
+const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
+const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
+const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
+const LS_PROFILES = 'dojo.profiles'; // seznam profilů (kopie z tabulky)
+const LS_ACTIVE = 'dojo.active';     // naposledy použitý profil na tomto zařízení
+const LS_SV = 'dojo.serverv';        // verze skriptu v tabulce (2 = umí profily)
+const LEGACY_PID = 'lumir';          // data z doby před profily patří Lumírovi
 
 // ---------- pomocné funkce ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -81,12 +85,31 @@ function migrate(s) {
   s.v = 1;
   return s;
 }
-function loadState() {
-  try { const raw = localStorage.getItem(LS_STATE); if (raw) return migrate(JSON.parse(raw)); } catch (e) { /* poškozená data */ }
+function loadState(pid) {
+  try { const raw = localStorage.getItem(`${LS_STATE}.${pid}`); if (raw) return migrate(JSON.parse(raw)); } catch (e) { /* poškozená data */ }
   return freshState();
 }
-let S = loadState();
-function save() { try { localStorage.setItem(LS_STATE, JSON.stringify(S)); } catch (e) { console.warn(e); } }
+let P = null;          // aktivní profil {id, name, pin}
+let S = freshState();  // pokrok aktivního profilu
+function save() { if (!P) return; try { localStorage.setItem(`${LS_STATE}.${P.id}`, JSON.stringify(S)); } catch (e) { console.warn(e); } }
+// sloučení pokroku ze dvou zařízení – nic se neztratí (u každé položky vyhrává ta s víc pokusy)
+function mergeStates(local, remote) {
+  const m = migrate(JSON.parse(JSON.stringify(local)));
+  const b = migrate(JSON.parse(JSON.stringify(remote)));
+  for (const [id, x] of Object.entries(b.items)) { const y = m.items[id]; if (!y || (x.n || 0) > (y.n || 0)) m.items[id] = x; }
+  m.tips = { ...b.tips, ...m.tips };
+  m.cards = { ...b.cards, ...m.cards };
+  m.unitDone = { ...b.unitDone, ...m.unitDone };
+  m.bossDone = m.bossDone || b.bossDone;
+  m.coins = Math.max(m.coins, b.coins); m.xp = Math.max(m.xp, b.xp);
+  m.days = [...new Set([...b.days, ...m.days])].sort();
+  m.owned = [...new Set([...b.owned, ...m.owned])];
+  for (const k in m.stats) m.stats[k] = Math.max(m.stats[k] || 0, b.stats[k] || 0);
+  const seen = new Set(m.workshop.map((w) => w.jp + '|' + w.d));
+  b.workshop.forEach((w) => { if (!seen.has(w.jp + '|' + w.d)) m.workshop.push(w); });
+  if (b.recent.length > m.recent.length) m.recent = b.recent;
+  return m;
+}
 
 // ---------- opakování (spaced repetition) ----------
 const IV = [0, 4 * 60e3, 20 * 3600e3, 2 * 864e5, 4 * 864e5, 8 * 864e5, 16 * 864e5, 35 * 864e5];
@@ -217,8 +240,9 @@ function beep(ok) {
 }
 
 // ---------- události a synchronizace ----------
-function getQueue() { try { return JSON.parse(localStorage.getItem(LS_QUEUE)) || []; } catch (e) { return []; } }
-function setQueue(q) { try { localStorage.setItem(LS_QUEUE, JSON.stringify(q)); } catch (e) { /* plno */ } }
+const queueKey = () => `${LS_QUEUE}.${P ? P.id : '_device'}`;
+function getQueue() { try { return JSON.parse(localStorage.getItem(queueKey())) || []; } catch (e) { return []; } }
+function setQueue(q) { try { localStorage.setItem(queueKey(), JSON.stringify(q)); } catch (e) { /* plno */ } }
 function logEvent(e) {
   const q = getQueue();
   q.push({ id: uid(), ts: new Date().toISOString(), date: today(), ...e });
@@ -253,22 +277,30 @@ function buildSummary() {
 }
 
 let syncing = false;
+const serverV = () => Number(localStorage.getItem(LS_SV) || 1);
+// starý skript v tabulce (bez profilů) zná jen Lumíra – jiné profily čekají v zařízení
+const canSync = () => { const c = getCfg(); return !!(P && c && c.endpoint && (serverV() >= 2 || P.id === LEGACY_PID)); };
 async function sync(force) {
   const c = getCfg();
-  if (!c || !c.endpoint || syncing || !navigator.onLine) return false;
+  if (!canSync() || syncing || !navigator.onLine) return false;
   const q = getQueue();
   if (!q.length && !force && now() - S.lastSync < 3 * 3600e3) return true;
   syncing = true;
+  const qk = queueKey(), sP = P, sS = S; // pro případ přepnutí profilu během odesílání
   const batch = q.slice(0, 300);
-  const payload = { token: c.token, batchId: uid(), device: S.device, app: APP_VERSION, events: batch, state: S, summary: buildSummary() };
+  const payload = { token: c.token, profile: sP.id, batchId: uid(), device: S.device, app: APP_VERSION, events: batch, state: S, summary: buildSummary() };
   try {
     const r = await fetch(c.endpoint, { method: 'POST', body: JSON.stringify(payload) });
     const j = await r.json();
     if (j.ok) {
-      const q2 = getQueue();
+      if (j.v) localStorage.setItem(LS_SV, String(j.v));
+      const q2 = JSON.parse(localStorage.getItem(qk) || '[]');
       q2.splice(0, batch.length);
-      setQueue(q2);
-      S.lastSync = now(); S.syncError = ''; save();
+      localStorage.setItem(qk, JSON.stringify(q2));
+      sS.lastSync = now(); sS.syncError = '';
+      if (P !== sP) return true;
+      save();
+      if (j.behind) setTimeout(pullRemote, 300); // v tabulce je pokrok, který tady chybí
       if (q2.length) setTimeout(() => sync(), 1500);
       return true;
     }
@@ -279,19 +311,19 @@ async function sync(force) {
 }
 async function fetchRemoteState() {
   const c = getCfg();
-  if (!c || !c.endpoint) return null;
-  const r = await fetch(`${c.endpoint}?action=state&token=${encodeURIComponent(c.token)}`);
+  if (!canSync()) return null;
+  const r = await fetch(`${c.endpoint}?action=state&token=${encodeURIComponent(c.token)}&profile=${encodeURIComponent(P.id)}`);
   const j = await r.json();
   return j.ok ? j.state : null;
 }
 
 // ---------- PIN a šifrovaná konfigurace ----------
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-async function tryPin(pin) {
-  const c = window.ENC_CONFIG;
-  if (!c) return { endpoint: '', token: '' };
+async function tryPin(pin) { return window.ENC_CONFIG ? openCfg(pin, window.ENC_CONFIG) : { endpoint: '', token: '' }; }
+async function tryLink(k) { return window.ENC_CONFIG && window.ENC_CONFIG.link ? openCfg(k, window.ENC_CONFIG.link) : null; }
+async function openCfg(secret, c) {
   try {
-    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), 'PBKDF2', false, ['deriveKey']);
     const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: b64(c.salt), iterations: c.iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(c.iv) }, key, b64(c.data));
     return JSON.parse(new TextDecoder().decode(pt));
@@ -325,7 +357,7 @@ function shell(inner, active) {
   const st = streak();
   return `
   <header class="top">
-    <div class="brand"><span class="bk">ルミール</span><span class="bd">道場</span></div>
+    <button class="brand" data-switch title="Přepnout profil"><span class="bk">${esc(P ? P.name : '')}</span><span class="bd">道場</span></button>
     <div class="stats">
       <span class="pill" title="Dny v řadě">${ic('flame')} ${st}</span>
       <span class="pill" title="Mince">${ic('coins')} ${S.coins}</span>
@@ -342,6 +374,7 @@ function go(v) { view = v; render(); window.scrollTo(0, 0); }
 function render() {
   applyTheme();
   if (!isUnlocked()) return renderLock();
+  if (!P) return renderPicker();
   if (view === 'map') return renderMap();
   if (view === 'kana') return renderKana();
   if (view === 'workshop') return renderWorkshop();
@@ -387,6 +420,7 @@ function confetti() {
 document.addEventListener('click', (e) => {
   const say = e.target.closest('[data-say]');
   if (say) { speak(say.dataset.say); return; }
+  if (e.target.closest('[data-switch]')) { closeModal(); renderPicker(); return; }
   const g = e.target.closest('[data-go]');
   if (g) { closeModal(); go(g.dataset.go); return; }
   const jw = e.target.closest('.jw');
@@ -396,7 +430,7 @@ document.addEventListener('click', (e) => {
 // =====================================================================
 //  ZÁMEK (PIN)
 // =====================================================================
-function pinPad(title, sub, onDone) {
+function pinPad(title, sub, onDone, extra = '') {
   let pin = '';
   let busy = false;
   root.innerHTML = `
@@ -407,6 +441,7 @@ function pinPad(title, sub, onDone) {
       <div class="dots">${[0, 1, 2, 3].map(() => '<i></i>').join('')}</div>
       <p class="err"></p>
       <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map((n) => `<button ${n === '' ? 'disabled class="ghost"' : ''} data-n="${n}" ${n === '⌫' ? 'aria-label="Smazat"' : ''}>${n === '⌫' ? ic('delete') : n}</button>`).join('')}</div>
+      ${extra}
     </div>`;
   const dots = $$('.dots i', root), err = $('.err', root);
   const draw = (msg = '') => { dots.forEach((d, i) => d.classList.toggle('on', i < pin.length)); err.textContent = msg; };
@@ -426,26 +461,181 @@ function pinPad(title, sub, onDone) {
   }));
 }
 function renderLock() {
-  pinPad('Vítej v dojo!', 'Zadej tajný kód, který ti dal táta.', async (pin) => {
+  const want = findProfile(URL_U);
+  const raw = new URLSearchParams(location.search).get('u') || '';
+  const hello = want ? want.name : raw ? raw.charAt(0).toUpperCase() + raw.slice(1, 20) : '';
+  pinPad(hello ? `Ahoj, ${esc(hello)}!` : 'Vítej v dojo!', 'Zadej rodinný PIN.', async (pin) => {
     const cfg = await tryPin(pin);
     if (!cfg) return false;
     localStorage.setItem(LS_CFG, JSON.stringify(cfg));
     logEvent({ type: 'unlock' });
-    // nový telefon? zkus obnovit pokrok z tabulky
-    if (!Object.keys(S.items).length && cfg.endpoint) {
-      try {
-        const remote = await fetchRemoteState();
-        if (remote && remote.items && Object.keys(remote.items).length) {
-          S = migrate(remote); S.device = uid(); save();
-          toast('Pokrok obnoven z tabulky');
-        }
-      } catch (e) { /* offline */ }
-    }
-    go('map');
-    sync(true);
+    await afterUnlock(true);
     return true;
   });
 }
+
+// =====================================================================
+//  PROFILY
+// =====================================================================
+const DEFAULT_PROFILES = [{ id: LEGACY_PID, name: 'Lumír', pin: '' }];
+const slug = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20);
+const URL_U = slug(new URLSearchParams(location.search).get('u'));
+const URL_K = (location.hash.match(/k=([A-Za-z0-9]+)/) || [])[1] || '';
+if (URL_K) history.replaceState(null, '', location.pathname + location.search); // klíč nenechávat v adresním řádku
+function getProfiles() {
+  try { const l = JSON.parse(localStorage.getItem(LS_PROFILES)); if (Array.isArray(l) && l.length) return l; } catch (e) { /* nic */ }
+  return DEFAULT_PROFILES.slice();
+}
+function setProfiles(l) { localStorage.setItem(LS_PROFILES, JSON.stringify(l)); }
+const findProfile = (id) => (id ? getProfiles().find((p) => p.id === id || slug(p.name) === id) : null);
+async function hashPin(id, pin) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dojo|${id}|${pin}`));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+// načte profily z tabulky; profily vytvořené offline (local) tam pošle
+async function refreshProfiles() {
+  const c = getCfg();
+  if (!c || !c.endpoint || !navigator.onLine) return;
+  try {
+    const j = await (await fetch(`${c.endpoint}?action=profiles&token=${encodeURIComponent(c.token)}`)).json();
+    if (!j.ok || !Array.isArray(j.profiles)) { localStorage.setItem(LS_SV, '1'); return; }
+    localStorage.setItem(LS_SV, String(j.v || 2));
+    const local = getProfiles();
+    let list = j.profiles;
+    for (const p of local.filter((x) => x.local && !list.some((y) => y.id === x.id))) list = await pushProfile(p) || list;
+    setProfiles(list);
+    if (P) { const fresh = list.find((x) => x.id === P.id); if (fresh) P = fresh; }
+  } catch (e) { /* offline */ }
+}
+async function pushProfile(p) {
+  const c = getCfg();
+  if (!c || !c.endpoint || serverV() < 2) return null;
+  try {
+    const j = await (await fetch(c.endpoint, { method: 'POST', body: JSON.stringify({ token: c.token, op: 'profile', profile: { id: p.id, name: p.name, pin: p.pin } }) })).json();
+    return j.ok ? j.profiles : null;
+  } catch (e) { return null; }
+}
+async function saveProfile(p) {
+  const rec = { id: p.id, name: p.name, pin: p.pin || '', local: true };
+  const list = getProfiles().filter((x) => x.id !== p.id).concat(rec);
+  setProfiles(list);
+  const server = await pushProfile(rec);
+  if (server) setProfiles(server);
+  return server ? 'ok' : 'local';
+}
+// staré uložení bez profilů → Lumírův profil (nic se nesmaže, jen přejmenuje klíč)
+function migrateLegacyStorage() {
+  const old = localStorage.getItem(LS_STATE);
+  if (old && !localStorage.getItem(`${LS_STATE}.${LEGACY_PID}`)) {
+    localStorage.setItem(`${LS_STATE}.${LEGACY_PID}`, old);
+    const q = localStorage.getItem(LS_QUEUE);
+    if (q) localStorage.setItem(`${LS_QUEUE}.${LEGACY_PID}`, q);
+    if (!localStorage.getItem(LS_ACTIVE)) localStorage.setItem(LS_ACTIVE, LEGACY_PID);
+  }
+  if (old) { localStorage.setItem(`${LS_STATE}.bak`, old); localStorage.removeItem(LS_STATE); localStorage.removeItem(LS_QUEUE); }
+}
+async function afterUnlock(trusted) {
+  if (!localStorage.getItem(LS_PROFILES)) await refreshProfiles(); else refreshProfiles();
+  const active = localStorage.getItem(LS_ACTIVE);
+  const want = findProfile(URL_U) || (URL_U ? null : findProfile(active));
+  if (!want) return renderPicker();
+  // odkaz na jiný profil, než je tady naposledy použitý → PIN profilu (pokud ho má)
+  if (want.id !== active && want.pin && !trusted) return renderProfilePin(want);
+  enterProfile(want);
+}
+function enterProfile(p) {
+  if (P && P.id !== p.id) { save(); }
+  P = p;
+  localStorage.setItem(LS_ACTIVE, p.id);
+  S = loadState(p.id);
+  if (S.name !== p.name) { S.name = p.name; save(); }
+  // události z doby před výběrem profilu
+  const dq = JSON.parse(localStorage.getItem(`${LS_QUEUE}._device`) || '[]');
+  if (dq.length) { setQueue(getQueue().concat(dq)); localStorage.removeItem(`${LS_QUEUE}._device`); }
+  L = null; view = 'map';
+  render();
+  (async () => {
+    if (serverV() < 2) await refreshProfiles();
+    await pullRemote();
+    sync(true);
+  })();
+}
+async function pullRemote() {
+  const p = P;
+  try {
+    const r = await fetchRemoteState();
+    if (r && r.items && P === p) {
+      const before = Object.keys(S.items).length;
+      S = mergeStates(S, r); save();
+      if (Object.keys(S.items).length !== before && !L) { render(); toast('Pokrok načten z tabulky'); }
+    }
+  } catch (e) { /* offline */ }
+}
+function renderProfilePin(p) {
+  pinPad(`Ahoj, ${esc(p.name)}!`, 'Zadej svůj PIN.', async (pin) => {
+    if ((await hashPin(p.id, pin)) !== p.pin) return false;
+    enterProfile(p); return true;
+  }, `<button class="linkbtn" data-picker>${ic('users')} Jiný profil</button>`);
+  $('[data-picker]').onclick = () => renderPicker();
+}
+const hue = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+function renderPicker() {
+  if (L) { L = null; }
+  const list = getProfiles();
+  root.innerHTML = `
+    <div class="lock picker">
+      ${KIKO}
+      <h1>Kdo se bude učit?</h1>
+      <div class="profiles">${list.map((p) => `
+        <button class="prof ${P && P.id === p.id ? 'on' : ''}" data-p="${esc(p.id)}">
+          <span class="av" style="--h:${hue(p.id)}">${esc(p.name.slice(0, 1).toUpperCase())}</span>
+          <b>${esc(p.name)}</b>${p.pin ? ic('lock', 'plock') : ''}
+        </button>`).join('')}</div>
+      <button class="btn" data-add>${ic('user-plus')} Přidat profil</button>
+      ${P ? `<button class="linkbtn" data-back>← Zpět do dojo</button>` : ''}
+    </div>`;
+  $$('[data-p]', root).forEach((b) => b.onclick = () => {
+    const p = list.find((x) => x.id === b.dataset.p);
+    if ((P && P.id === p.id) || !p.pin) enterProfile(p); else renderProfilePin(p);
+  });
+  $('[data-add]', root).onclick = () => {
+    if (parentOk) return renderAddProfile();
+    pinPad('Nový profil', 'Nový profil může přidat jen dospělý. Zadej rodinný PIN.', async (pin) => {
+      const c = await tryPin(pin); if (!c) return false;
+      localStorage.setItem(LS_CFG, JSON.stringify(c)); parentOk = true; renderAddProfile(); return true;
+    }, `<button class="linkbtn" data-picker>← Zpět</button>`);
+    $('[data-picker]').onclick = () => renderPicker();
+  };
+  const back = $('[data-back]', root); if (back) back.onclick = () => go('map');
+}
+function renderAddProfile() {
+  root.innerHTML = `
+    <div class="lock picker">
+      ${KIKO}
+      <h1>Nový profil</h1>
+      <div class="card form">
+        <label>Jméno<input id="pname" maxlength="20" autocomplete="off" placeholder="např. Nikol"></label>
+        <label>PIN profilu (4 číslice, nepovinné)<input id="ppin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="bez PINu"></label>
+        <p class="small muted">PIN chrání profil, když se na jednom telefonu střídá víc lidí. Bez PINu se do profilu dostane každý, kdo má appku odemčenou.</p>
+        <p class="err" id="perr"></p>
+        <button class="btn primary wide" data-create>Vytvořit profil</button>
+      </div>
+      <button class="linkbtn" data-picker>← Zpět</button>
+    </div>`;
+  $('[data-picker]').onclick = () => renderPicker();
+  $('[data-create]').onclick = async () => {
+    const name = $('#pname').value.trim(), pin = $('#ppin').value.trim(), err = $('#perr');
+    const id = slug(name);
+    if (!id) return (err.textContent = 'Napiš jméno.');
+    if (findProfile(id)) return (err.textContent = 'Profil s tímhle jménem už existuje.');
+    if (pin && !/^\d{4}$/.test(pin)) return (err.textContent = 'PIN musí mít přesně 4 číslice.');
+    const p = { id, name, pin: pin ? await hashPin(id, pin) : '' };
+    const res = await saveProfile(p);
+    toast(res === 'ok' ? `Profil ${name} vytvořen` : `Profil ${name} vytvořen v tomto zařízení (do tabulky se pošle později)`);
+    enterProfile(findProfile(id));
+  };
+}
+const profileLink = (p, cfg) => `${location.origin}${location.pathname}?u=${encodeURIComponent(p.id)}${cfg && cfg.linkKey ? `#k=${cfg.linkKey}` : ''}`;
 
 // =====================================================================
 //  MAPA CESTY
@@ -1330,11 +1520,12 @@ function renderShop() {
 let parentOk = false;
 function renderParentGate() {
   if (parentOk || !window.ENC_CONFIG) return renderParent();
-  pinPad('Pro rodiče', 'Zadej rodičovský kód.', async (pin) => {
+  pinPad('Pro rodiče', 'Zadej rodinný PIN.', async (pin) => {
     const c = await tryPin(pin);
     if (!c) return false;
+    localStorage.setItem(LS_CFG, JSON.stringify(c)); // obnoví i klíč pro odkazy
     parentOk = true; renderParent(); return true;
-  });
+  }, `<button class="linkbtn" data-go="map">← Zpět</button>`);
 }
 function renderParent() {
   const sm = buildSummary();
@@ -1350,6 +1541,20 @@ function renderParent() {
       <div class="kv"><span>Lekcí celkem / minut</span><b>${sm.lessons} / ${sm.minutes}</b></div>
       <div class="kv"><span>Úspěšnost (posledních 40)</span><b>${sm.accuracyRecent} %</b></div>
       <div class="kv"><span>Dny tréninku / v řadě</span><b>${sm.trainingDays} / ${sm.streak}</b></div>
+    </div>
+    <div class="card">
+      <h3>Profily</h3>
+      <p class="small muted">Odkaz otevře appku rovnou v daném profilu – bez rodinného PINu i bez PINu profilu. Pošli ho jen tomu, komu patří.</p>
+      ${getProfiles().map((p) => `
+        <div class="profrow">
+          <span class="av sm" style="--h:${hue(p.id)}">${esc(p.name.slice(0, 1).toUpperCase())}</span>
+          <span class="pn"><b>${esc(p.name)}</b><br><span class="small muted">${p.pin ? 'má PIN' : 'bez PINu'}${p.local ? ' · zatím jen v tomto zařízení' : ''}${P && P.id === p.id ? ' · právě používáš' : ''}</span></span>
+          <button class="btn small" data-link="${esc(p.id)}">${ic('link')} Odkaz</button>
+          <button class="btn small ghost" data-pin="${esc(p.id)}" aria-label="Změnit PIN">${ic('key-round')}</button>
+        </div>`).join('')}
+      ${cfg && cfg.linkKey ? '' : '<p class="small err">Odkazy zatím nejdou vytvořit – zavři nastavení a otevři je znovu s rodinným PINem.</p>'}
+      <button class="btn wide ghost" data-switch>${ic('users')} Přepnout / přidat profil</button>
+      ${serverV() < 2 ? '<p class="small err">Skript v Google tabulce je stará verze – profily kromě Lumíra se zatím ukládají jen v zařízení. Aktualizuj skript podle NAVOD.md.</p>' : ''}
     </div>
     <div class="card">
       <h3>Synchronizace s Google tabulkou</h3>
@@ -1378,6 +1583,27 @@ function renderParent() {
   $('#romaji').value = S.settings.romaji;
   $('#romaji').onchange = (e) => { S.settings.romaji = e.target.value; save(); logEvent({ type: 'setting', romaji: e.target.value }); };
   $('#sound').onchange = (e) => { S.settings.sound = e.target.checked; save(); };
+  $$('[data-link]').forEach((b) => b.onclick = async () => {
+    const p = findProfile(b.dataset.link), link = profileLink(p, getCfg());
+    const sheet = modal(`<h2>${ic('link')} Odkaz pro: ${esc(p.name)}</h2>
+      <p class="small muted">Otevři ho v Chromu na telefonu, kde má appka běžet. Pak dej ⋮ → Přidat na plochu.</p>
+      <textarea class="linkbox" readonly rows="3">${esc(link)}</textarea>
+      <button class="btn primary wide" data-copy>${ic('copy')} Zkopírovat</button>
+      ${navigator.share ? `<button class="btn wide" data-share>${ic('share-2')} Poslat…</button>` : ''}`);
+    $('[data-copy]', sheet).onclick = async () => {
+      try { await navigator.clipboard.writeText(link); toast('Zkopírováno'); } catch (e) { $('.linkbox', sheet).select(); document.execCommand('copy'); toast('Zkopírováno'); }
+    };
+    const sh = $('[data-share]', sheet); if (sh) sh.onclick = () => navigator.share({ title: 'Dojo', url: link }).catch(() => {});
+  });
+  $$('[data-pin]').forEach((b) => b.onclick = async () => {
+    const p = findProfile(b.dataset.pin);
+    const pin = prompt(`Nový PIN pro ${p.name} (4 číslice). Nech prázdné = bez PINu.`, '');
+    if (pin === null) return;
+    if (pin && !/^\d{4}$/.test(pin.trim())) return toast('PIN musí mít přesně 4 číslice.');
+    const res = await saveProfile({ ...p, pin: pin.trim() ? await hashPin(p.id, pin.trim()) : '' });
+    if (P && P.id === p.id) P = findProfile(p.id);
+    toast(res === 'ok' ? 'PIN uložen' : 'PIN uložen v tomto zařízení'); renderParent();
+  });
   $('[data-sync]').onclick = async () => { toast('Odesílám…'); const ok = await sync(true); toast(ok ? 'Odesláno' : 'Nepovedlo se – zkus to později.'); renderParent(); };
   $('[data-restore]').onclick = async () => {
     try {
@@ -1417,5 +1643,15 @@ document.addEventListener('visibilitychange', () => {
 });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: JA_VOICE ? 1 : 0 });
-render();
+(async function boot() {
+  migrateLegacyStorage();
+  applyTheme();
+  let trusted = false;
+  if (URL_K) {
+    const c = await tryLink(URL_K);
+    if (c) { localStorage.setItem(LS_CFG, JSON.stringify(c)); trusted = true; logEvent({ type: 'unlock', via: 'link' }); }
+  }
+  if (!isUnlocked()) return renderLock();
+  await afterUnlock(trusted);
+})();
 setTimeout(() => sync(), 2000);

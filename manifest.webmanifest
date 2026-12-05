@@ -1,7 +1,7 @@
 {
-  "name": "Lumírovo dojo",
+  "name": "Dojo",
   "short_name": "Dojo",
-  "description": "Japonština pro Lumíra",
+  "description": "Hravá japonština pro celou rodinu",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
