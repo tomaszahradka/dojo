@@ -1,2 +1,2 @@
 // Vygenerováno: node tools/make-config.mjs – NEUPRAVUJ ručně.
-window.ENC_CONFIG = {"iter":150000,"salt":"6ZKmgeyoLycDnFKzdOdCHg==","iv":"AGw0z3i4HieF/3+R","data":"5dAs9ZG+mp5eyK7CWy8jnNAEU9SBGovDg3CE/IoRej5IsAK7XlPURtO+rogmJlPGM9AyHtCgVzVQVaQSLTUPbHjQVzk+348WLRBF8Yy2RN9RbuATRlarBDvy"};
+window.ENC_CONFIG = {"iter":150000,"salt":"cFD4vAw2q+vKQvc3pcXAbw==","iv":"SQrPDf7Qr0NLI8u1","data":"86Fia2E31QjEe2Gm/8wEELUD3iHeMGUcFfKQ1crBVK8Nju4cB+t6f9hJ0H75nInWWstvyV/vfjSvlbASgIRKFcdx30EfeTLziwxguIc/N0koOjbpFSejVjmc"};
