@@ -27,6 +27,7 @@ async function seal(secret, iter) {
 }
 const enc = await seal(cfg.pin, 150000);       // rodinný PIN
 enc.link = await seal(cfg.linkKey, 20000);     // přihlašovací odkaz
+enc.upd = await seal(cfg.token, 2000);         // už odemčená zařízení si tím sama stáhnou novou adresu tabulky
 
 const out = `// Vygenerováno: node tools/make-config.mjs – NEUPRAVUJ ručně.\nwindow.ENC_CONFIG = ${JSON.stringify(enc)};\n`;
 fs.writeFileSync(new URL('../js/config.js', import.meta.url), out);

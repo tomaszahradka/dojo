@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -1643,8 +1643,20 @@ document.addEventListener('visibilitychange', () => {
 });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: JA_VOICE ? 1 : 0 });
+// odemčené zařízení s uloženou starou konfigurací (např. jiná adresa tabulky) si ji samo obnoví
+async function refreshCfg() {
+  const c = getCfg(), u = window.ENC_CONFIG && window.ENC_CONFIG.upd;
+  if (!c || !c.token || !u) return;
+  const fresh = await openCfg(c.token, u);
+  if (fresh && (fresh.endpoint !== c.endpoint || fresh.linkKey !== c.linkKey)) {
+    localStorage.setItem(LS_CFG, JSON.stringify(fresh));
+    localStorage.removeItem(LS_SV);
+    logEvent({ type: 'config_update' });
+  }
+}
 (async function boot() {
   migrateLegacyStorage();
+  await refreshCfg();
   applyTheme();
   let trusted = false;
   if (URL_K) {
