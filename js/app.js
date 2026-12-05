@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.2.2';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -193,9 +193,24 @@ const jpSentence = (s, opt = {}) => `<span class="jsent">${s.p.map((p) => jpPart
 
 // ---------- zvuk ----------
 let JA_VOICE = null;
+let JA_VOICES = [];
+const LS_VOICE = 'dojo.voice'; // ručně vybraný hlas na tomto zařízení
+// iOS má i „legrační“ hlasy (Eddy, Rocko, Grandma…) – ty nikdy automaticky nevybírat
+const FUNNY_VOICE = /eddy|flo\b|grandma|grandpa|reed|rocko|sandy|shelley|bells|bubbles|boing|cellos|bahh|albert|jester|organ|superstar|trinoids|whisper|wobble|zarvox|news|junior|ralph|fred|kathy/i;
+function voiceScore(v) {
+  const n = v.name || '';
+  return (/premium|prémiov/i.test(n) ? 50 : 0) + (/enhanced|vylepšen|neural|natural/i.test(n) ? 40 : 0)
+    + (/google/i.test(n) ? 30 : 0) + (/kyoko|o-?ren|otoya|hattori|haruka|ayumi|nanami|ichiro|sayaka|keita/i.test(n) ? 20 : 0)
+    + (/ja[-_]JP/i.test(v.lang) ? 5 : 0) + (v.localService ? 2 : 0) - (FUNNY_VOICE.test(n) ? 100 : 0);
+}
 function initVoices() {
-  const v = speechSynthesis.getVoices();
-  JA_VOICE = v.find((x) => /ja[-_]JP/i.test(x.lang)) || v.find((x) => /^ja/i.test(x.lang)) || null;
+  JA_VOICES = speechSynthesis.getVoices().filter((x) => /^ja/i.test(x.lang)).sort((a, b) => voiceScore(b) - voiceScore(a));
+  const saved = localStorage.getItem(LS_VOICE);
+  JA_VOICE = JA_VOICES.find((x) => x.name === saved) || JA_VOICES[0] || null;
+  if (JA_VOICE && !initVoices.logged) {
+    initVoices.logged = true;
+    setTimeout(() => { try { logEvent({ type: 'voice', name: JA_VOICE.name, all: JA_VOICES.map((x) => x.name).join(', ').slice(0, 400) }); } catch (e) { /* nic */ } }, 0);
+  }
 }
 if ('speechSynthesis' in window) { initVoices(); speechSynthesis.onvoiceschanged = initVoices; }
 const canSpeak = () => !!JA_VOICE && S.settings.sound;
@@ -204,7 +219,7 @@ function speak(t) {
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(t);
-    u.voice = JA_VOICE; u.lang = JA_VOICE.lang; u.rate = 0.75;
+    u.voice = JA_VOICE; u.lang = JA_VOICE.lang; u.rate = 0.85; // pomalejší řeč zní hlavně na iPhonu trhaně
     speechSynthesis.speak(u);
   } catch (e) { /* bez zvuku */ }
 }
@@ -1570,7 +1585,13 @@ function renderParent() {
       <label class="kv"><span>Romaji pod znaky</span>
         <select id="romaji"><option value="auto">Jen u neznámých znaků</option><option value="always">Vždy</option></select></label>
       <label class="kv"><span>Zvuk</span><input type="checkbox" id="sound" ${S.settings.sound ? 'checked' : ''}></label>
-      <p class="small muted">Japonský hlas: ${JA_VOICE ? ic('circle-check') + ' ' + esc(JA_VOICE.name) : ic('triangle-alert') + ' v tomto zařízení chybí (v Androidu: Nastavení → Systém → Jazyky → Převod textu na řeč → nainstalovat japonštinu)'}</p>
+      ${JA_VOICES.length ? `
+      <label class="kv"><span>Japonský hlas</span>
+        <select id="voice">${JA_VOICES.map((v) => `<option value="${esc(v.name)}" ${JA_VOICE && v.name === JA_VOICE.name ? 'selected' : ''}>${esc(v.name)}${FUNNY_VOICE.test(v.name) ? ' (legrační)' : ''}</option>`).join('')}</select></label>
+      <button class="btn wide ghost" data-voicetest>${ic('volume-2')} Vyzkoušet hlas</button>` : `<p class="small err">${ic('triangle-alert')} Japonský hlas v tomto zařízení chybí.</p>`}
+      <p class="small muted">Lepší výslovnost: stáhni kvalitnější japonský hlas.<br>
+        <b>iPhone:</b> Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → Japonština → stáhni „Kyoko (vylepšený)“ nebo „O-ren (prémiový)“. Pak appku zavři a otevři znovu a vyber ho tady.<br>
+        <b>Android:</b> Nastavení → Systém → Jazyky → Převod textu na řeč → Google → Instalovat hlasová data → japonština.</p>
     </div>
     <div class="card">
       <h3>Záloha</h3>
@@ -1583,6 +1604,10 @@ function renderParent() {
   $('#romaji').value = S.settings.romaji;
   $('#romaji').onchange = (e) => { S.settings.romaji = e.target.value; save(); logEvent({ type: 'setting', romaji: e.target.value }); };
   $('#sound').onchange = (e) => { S.settings.sound = e.target.checked; save(); };
+  const vs = $('#voice');
+  if (vs) vs.onchange = () => { localStorage.setItem(LS_VOICE, vs.value); initVoices(); logEvent({ type: 'setting', voice: vs.value }); speak('こんにちは。ありがとう。'); };
+  const vt = $('[data-voicetest]');
+  if (vt) vt.onclick = () => speak('こんにちは。わたしは キコ です。いっしょに がんばろう!');
   $$('[data-link]').forEach((b) => b.onclick = async () => {
     const p = findProfile(b.dataset.link), link = profileLink(p, getCfg());
     const sheet = modal(`<h2>${ic('link')} Odkaz pro: ${esc(p.name)}</h2>
@@ -1642,7 +1667,7 @@ document.addEventListener('visibilitychange', () => {
   } else { visibleSince = now(); sync(); }
 });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: JA_VOICE ? 1 : 0 });
+logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: JA_VOICE ? JA_VOICE.name : '' });
 // odemčené zařízení s uloženou starou konfigurací (např. jiná adresa tabulky) si ji samo obnoví
 async function refreshCfg() {
   const c = getCfg(), u = window.ENC_CONFIG && window.ENC_CONFIG.upd;
