@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -258,7 +258,7 @@ function ac() {
 document.addEventListener('pointerdown', () => { const c = ac(); if (c && c.state === 'suspended') c.resume(); }, { capture: true });
 function loadClip(k) {
   if (AUD_BUF.has(k)) return AUD_BUF.get(k);
-  const p = fetch(`audio/${k}.m4a`).then((r) => { if (!r.ok) throw new Error('audio ' + r.status); return r.arrayBuffer(); })
+  const p = fetch(`audio/${k}.m4a?r=2`).then((r) => { if (!r.ok) throw new Error('audio ' + r.status); return r.arrayBuffer(); })
     .then((b) => new Promise((res, rej) => ac().decodeAudioData(b, res, rej)));
   AUD_BUF.set(k, p);
   p.catch(() => AUD_BUF.delete(k));
@@ -2077,7 +2077,7 @@ function renderParent() {
       <label class="kv"><span>Japonský hlas</span>
         <select id="voice">${AUDIO_SET.size ? `<option value="${REC}" ${useRec() ? 'selected' : ''}>Nahraný hlas (nejlepší)</option>` : ''}${JA_VOICES.map((v) => `<option value="${esc(v.name)}" ${!useRec() && JA_VOICE && v.name === JA_VOICE.name ? 'selected' : ''}>Telefon: ${esc(v.name)}${FUNNY_VOICE.test(v.name) ? ' (legrační)' : ''}</option>`).join('')}</select></label>
       <button class="btn wide ghost" data-voicetest>${ic('volume-2')} Vyzkoušet hlas</button>` : `<p class="small err">${ic('triangle-alert')} Japonský hlas v tomto zařízení chybí.</p>`}
-      ${AUDIO_SET.size ? `<p class="small muted">Nahraný hlas: VOICEVOX:ずんだもん. Zní stejně na každém telefonu a funguje i bez hlasu v telefonu. Hlas telefonu se použije jen tam, kde nahrávka chybí.</p>` : ''}
+      ${AUDIO_SET.size ? `<p class="small muted">Nahraný hlas: VOICEVOX:No.7. Zní stejně na každém telefonu a funguje i bez hlasu v telefonu. Hlas telefonu se použije jen tam, kde nahrávka chybí.</p>` : ''}
       <p class="small muted">Hlas telefonu jde vylepšit stažením kvalitnějšího japonského hlasu.<br>
         <b>iPhone:</b> Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → Japonština → stáhni „Kyoko (vylepšený)“ nebo „O-ren (prémiový)“. Pak appku zavři a otevři znovu a vyber ho tady.<br>
         <b>Android:</b> Nastavení → Systém → Jazyky → Převod textu na řeč → Google → Instalovat hlasová data → japonština.</p>

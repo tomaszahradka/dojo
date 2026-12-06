@@ -1,7 +1,7 @@
 // Service worker – appka funguje i offline. Nejdřív síť (aby se nové verze
 // projevily hned), při výpadku z mezipaměti. Při vydání zvyš CACHE.
-const CACHE = 'dojo-v10';
-const CORE = ['./', 'index.html', 'css/style.css?v=10', 'js/config.js?v=10', 'js/data.js?v=10', 'js/audio.js?v=10', 'js/app.js?v=10', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const CACHE = 'dojo-v11';
+const CORE = ['./', 'index.html', 'css/style.css?v=11', 'js/config.js?v=11', 'js/data.js?v=11', 'js/audio.js?v=11', 'js/app.js?v=11', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -21,7 +21,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (url.origin !== location.origin) return;
-  if (url.pathname.includes('/audio/')) { // nahrávky se podle jména nemění – stačí stáhnout jednou
+  if (url.pathname.includes('/audio/')) { // nahrávky se podle jména nemění – stačí stáhnout jednou (při změně hlasu zvyš ?r= v app.js)
     e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
       return res;

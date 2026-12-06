@@ -11,10 +11,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 const ENGINE = process.env.VOICEVOX || 'http://127.0.0.1:50021';
-const SPEAKER = Number(process.env.SPEAKER || 3); // 3 = ずんだもん (ノーマル)
+const SPEAKER = Number(process.env.SPEAKER || 31); // 31 = No.7 (読み聞かせ) – klidný dospělý hlas
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = path.join(ROOT, 'audio');
-// Kredit vyžadovaný podmínkami VOICEVOX: v appce je „VOICEVOX:ずんだもん“ (Nastavení → Japonský hlas).
+// Kredit vyžadovaný podmínkami VOICEVOX: v appce je „VOICEVOX:No.7“ (Nastavení → Japonský hlas).
 const ALL = process.argv.includes('--all');
 
 const src = fs.readFileSync(path.join(ROOT, 'js/data.js'), 'utf8');
@@ -110,6 +110,6 @@ for (const f of fs.readdirSync(OUT)) {
   if (f.endsWith('.m4a') && !keys.has(f.slice(0, -4))) fs.unlinkSync(path.join(OUT, f));
 }
 fs.writeFileSync(path.join(ROOT, 'js/audio.js'),
-  `// Generováno: node tools/make-audio.mjs (VOICEVOX:ずんだもん). Needitovat ručně.\nconst AUDIO_KEYS = ${JSON.stringify([...keys.keys()].sort())};\n`);
+  `// Generováno: node tools/make-audio.mjs (VOICEVOX:No.7). Needitovat ručně.\nconst AUDIO_KEYS = ${JSON.stringify([...keys.keys()].sort())};\n`);
 const size = fs.readdirSync(OUT).reduce((a, f) => a + fs.statSync(path.join(OUT, f)).size, 0);
 console.log(`Hotovo: ${keys.size} nahrávek (${made} nových), ${(size / 1e6).toFixed(1)} MB.`);
