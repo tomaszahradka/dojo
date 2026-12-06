@@ -20,8 +20,8 @@ const ALL = process.argv.includes('--all');
 const src = fs.readFileSync(path.join(ROOT, 'js/data.js'), 'utf8');
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(src + '\n;globalThis.D={KANA,WORDS,SENTENCES,CARDS,WORKSHOP};', ctx);
-const { KANA, WORDS, SENTENCES, CARDS, WORKSHOP } = ctx.D;
+vm.runInContext(src + '\n;globalThis.D={KANA,WORDS,SENTENCES,CARDS,WORKSHOP,STORIES};', ctx);
+const { KANA, WORDS, SENTENCES, CARDS, WORKSHOP, STORIES } = ctx.D;
 
 export const norm = (t) => String(t).replace(/[\s　]/g, '');
 export function audioKey(t) {
@@ -36,6 +36,7 @@ Object.keys(KANA).forEach((k) => texts.add(k));
 WORDS.forEach((w) => texts.add(w.jp));
 SENTENCES.forEach((s) => texts.add(s.p.join('')));
 CARDS.forEach((c) => c.j && texts.add(c.j));
+STORIES.forEach((st) => st.panels.forEach((pn) => texts.add(pn.p.join(''))));
 for (const t of WORKSHOP) {
   for (const w of WORDS) {
     if (!t.cats.includes(w.c) || (t.needKam && !w.kam)) continue;

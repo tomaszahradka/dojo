@@ -297,6 +297,11 @@ const CARDS = [
   { id: 'chouchin', k: '提灯', j: 'ちょうちん', cz: 'Lampion', f: 'Papírové lampiony visí před obchody, chrámy a na slavnostech. Večer celé ulice svítí.', how: '7 dní v řadě' },
   { id: 'kendo', k: '剣道', j: 'けんどう', cz: 'Kendó', f: 'Kendó je „cesta meče“ – japonský šerm s bambusovým mečem šinai a ochrannou zbrojí.', how: '300 správných odpovědí' },
   { id: 'tsuki', k: '月', j: 'つき', cz: 'Měsíc', f: 'V Japonsku lidé nevidí na Měsíci muže, ale králíka, který tluče rýžové koláčky moči.', how: '5 lekcí bez chyby' },
+  { id: 'obi', k: '帯', j: 'おび', cz: 'Pásek obi', how: 'získej bílý pásek', f: 'Obi je pásek, který drží kimono. V bojových uměních barva pásku ukazuje, jak daleko jsi došel. Každý mistr začínal s bílým.' },
+  { id: 'daruma', k: '達磨', j: 'だるま', cz: 'Daruma', how: 'získej žlutý pásek', f: 'Daruma je kulatá červená panenka. Když ji shodíš, vždycky se zase postaví – „Spadni sedmkrát, vstaň osmkrát.“ Kupuje se bez očí: jedno domaluješ, když si něco přeješ, druhé, až se to splní.' },
+  { id: 'koi', k: '鯉', j: 'こい', cz: 'Kapr koi', how: 'získej oranžový pásek', f: 'Koi plave proti proudu. Podle pověsti se kapr, který vyplave vodopád, promění v draka. Na Den dětí proto nad domy vlají látkoví kapři koinobori.' },
+  { id: 'tanuki', k: '狸', j: 'たぬき', cz: 'Tanuki', how: 'získej zelený pásek', f: 'Tanuki je japonský psík mývalovitý. V pohádkách je to šibal, který se umí proměnit v cokoli – stejně jako liška kitsune. Ti dva spolu v příbězích často soutěží.' },
+  { id: 'tengu', k: '天狗', j: 'てんぐ', cz: 'Tengu', how: 'získej modrý pásek', f: 'Tengu jsou horští duchové s dlouhým nosem. Podle legendy naučili mladého samuraje Jošicuneho šermovat. Jsou přísní, ale skvělí učitelé.' },
   { id: 'fuji', k: '富士山', j: 'ふじさん', cz: 'Fudži', f: 'Fudži je sopka a posvátná hora. Každé léto na ni vylezou tisíce lidí, aby z vrcholu viděli východ slunce.', how: '14 dní tréninku' },
 ];
 
@@ -318,7 +323,131 @@ const THEMES = [
   { id: 'bamboo', cz: 'Bambusový les', price: 250 },
   { id: 'snow', cz: 'Zasněžený chrám', price: 400 },
   { id: 'fire', cz: 'Ohnivý dech', price: 600 },
+  { id: 'autumn', cz: 'Podzimní javory', price: 900 },
+  { id: 'lantern', cz: 'Noční lampiony', price: 1300 },
 ];
+
+// Barvy štětce (obtahování a kreslení). grad = přechod dvou barev.
+const INKS = [
+  { id: 'ink_tush', cz: 'Tuš', c: '#1F2A44', price: 0 },
+  { id: 'ink_red', cz: 'Rumělka', c: '#C8341F', price: 150 },
+  { id: 'ink_jade', cz: 'Nefrit', c: '#22805F', price: 200 },
+  { id: 'ink_sakura', cz: 'Sakura', c: '#E0638E', price: 250 },
+  { id: 'ink_bolt', cz: 'Blesk', grad: ['#2F6FD6', '#5EC8F2'], price: 450 },
+  { id: 'ink_fire', cz: 'Oheň', grad: ['#F2A93B', '#D9412B'], price: 600 },
+  { id: 'ink_gold', cz: 'Zlato', grad: ['#A97A12', '#F2CF5B'], price: 1000 },
+];
+
+// Doplňky pro lišku Kiko (dají se nosit i několik najednou)
+const KIKO_ITEMS = [
+  { id: 'k_band', cz: 'Čelenka hačimaki', price: 300 },
+  { id: 'k_shades', cz: 'Sluneční brýle', price: 400 },
+  { id: 'k_scarf', cz: 'Modrý šátek', price: 500 },
+  { id: 'k_bokken', cz: 'Dřevěný meč bokken', price: 700 },
+  { id: 'k_mask', cz: 'Maska oni', price: 900 },
+  { id: 'k_crown', cz: 'Zlatá koruna', price: 1600 },
+];
+
+// Zkoušky pásků – po lekci n. Nedá se propadnout: hvězdy 1–3, opakovat jde kdykoli.
+const BELTS = [
+  { n: 2, id: 'white', cz: 'Bílý pásek', color: '#F4F1EA', edge: '#CFC6B3', card: 'obi', story: 'p1' },
+  { n: 4, id: 'yellow', cz: 'Žlutý pásek', color: '#F2C94C', edge: '#C9A02B', card: 'daruma', story: 'p2' },
+  { n: 7, id: 'orange', cz: 'Oranžový pásek', color: '#F08A3C', edge: '#C66A22', card: 'koi', story: 'p3' },
+  { n: 9, id: 'green', cz: 'Zelený pásek', color: '#5C9E5A', edge: '#3F7A3E', card: 'tanuki', story: 'p4' },
+  { n: 11, id: 'blue', cz: 'Modrý pásek', color: '#2F6FD6', edge: '#1F4F9E', card: 'tengu', story: 'p5' },
+];
+
+// Kikovy příběhy – smí obsahovat jen slova z lekcí <= u (kontroluje tools/validate.mjs).
+// who: kiko | narr (vypravěč) | oni | sensei | ani | otouto | hito
+const STORIES = [
+  { id: 'p1', u: 2, title: 'Hlas u rybníka', panels: [
+    { who: 'kiko', p: ['おい'], cz: 'Hej!' },
+    { who: 'kiko', p: ['ここ', 'だ'], cz: 'Tady to je!' },
+    { who: 'narr', p: ['いけ', 'は', 'あおい'], cz: 'Rybník je modrý.' },
+    { who: 'kiko', p: ['こえ', 'を', 'きく'], cz: 'Slyším nějaký hlas…' },
+    { who: 'hito', p: ['おい'], cz: 'Hej!' },
+    { who: 'narr', p: ['かお', 'が', 'あかい'], cz: 'Kiko zčervenal v obličeji.' },
+    { who: 'kiko', p: ['いえ', 'に', 'いく'], cz: 'Jdu domů!' },
+  ], q: [
+    { q: 'Jakou barvu má rybník?', o: ['modrou', 'červenou', 'žádnou'] },
+    { q: 'Kam jde Kiko na konci?', o: ['domů', 'na nádraží', 'do rybníka'] },
+  ] },
+  { id: 'p2', u: 4, title: 'Ráno s bráškou', panels: [
+    { who: 'narr', p: ['あさ', 'だ'], cz: 'Je ráno.' },
+    { who: 'kiko', p: ['おとうと', 'と', 'そと', 'に', 'いく'], cz: 'Jdu s mladším bráškou ven.' },
+    { who: 'otouto', p: ['おかし', 'が', 'すき'], cz: 'Mám rád sladkosti!' },
+    { who: 'kiko', p: ['うそ'], cz: 'To snad ne!' },
+    { who: 'kiko', p: ['すし', 'が', 'すき'], cz: 'Já mám rád sushi!' },
+    { who: 'narr', p: ['つき', 'は', 'たかい'], cz: 'Večer je měsíc vysoko.' },
+    { who: 'kiko', p: ['あした', 'たたかう'], cz: 'Zítra budu bojovat! (na tréninku)' },
+  ], q: [
+    { q: 'Co má rád mladší brácha?', o: ['sladkosti', 'sushi', 'deštníky'] },
+    { q: 'S kým jde Kiko ven?', o: ['s mladším bráškou', 'se starším bratrem', 'sám'] },
+  ] },
+  { id: 'p3', u: 7, title: 'Démon u ohně', panels: [
+    { who: 'narr', p: ['なつ', 'だ'], cz: 'Je léto.' },
+    { who: 'kiko', p: ['あに', 'と', 'いく'], cz: 'Jdu se starším bratrem.' },
+    { who: 'narr', p: ['ひ', 'だ'], cz: 'Oheň!' },
+    { who: 'ani', p: ['おに', 'だ'], cz: 'Je to démon!' },
+    { who: 'kiko', p: ['ぼく', 'は', 'たたかう'], cz: 'Budu bojovat!' },
+    { who: 'oni', p: ['ちがう'], cz: 'Ne, ne, to není tak!' },
+    { who: 'oni', p: ['ぼく', 'は', 'ねこ', 'が', 'すき'], cz: 'Já mám rád kočky…' },
+    { who: 'narr', p: ['おに', 'は', 'なく'], cz: 'Démon pláče.' },
+    { who: 'kiko', p: ['すごい'], cz: 'Super!' },
+    { who: 'kiko', p: ['おに', 'と', 'いく'], cz: 'Pojď s námi, démone!' },
+  ], q: [
+    { q: 'Co má démon rád?', o: ['kočky', 'oheň', 'ryby'] },
+    { q: 'Co dělá démon, když Kiko chce bojovat?', o: ['pláče', 'běží pryč', 'spí'] },
+  ] },
+  { id: 'p4', u: 9, title: 'Výprava na horu', panels: [
+    { who: 'kiko', p: ['おはよう'], cz: 'Dobré ráno!' },
+    { who: 'narr', p: ['やすみ', 'だ'], cz: 'Jsou prázdniny.' },
+    { who: 'kiko', p: ['やま', 'に', 'いく'], cz: 'Jdu na horu.' },
+    { who: 'narr', p: ['ゆき', 'だ'], cz: 'Sněží.' },
+    { who: 'narr', p: ['かぜ', 'が', 'つよい'], cz: 'Fouká silný vítr.' },
+    { who: 'kiko', p: ['まけない'], cz: 'Neprohraju!' },
+    { who: 'hito', p: ['なまえ', 'は', 'なに'], cz: 'Jak se jmenuješ?' },
+    { who: 'hito', p: ['みず', 'を', 'のむ'], cz: 'Napij se vody.' },
+    { who: 'narr', p: ['ゆめ', 'だ'], cz: 'Byl to jen sen!' },
+  ], q: [
+    { q: 'Kam šel Kiko?', o: ['na horu', 'k moři', 'do pokoje'] },
+    { q: 'Co se ukázalo na konci?', o: ['že to byl sen', 'že to byl démon', 'že pršelo'] },
+  ] },
+  { id: 'p5', u: 11, title: 'Mistr a hrad', panels: [
+    { who: 'kiko', p: ['こんにちは'], cz: 'Dobrý den!' },
+    { who: 'sensei', p: ['これ', 'は', 'かたな', 'だ'], cz: 'Tohle je meč.' },
+    { who: 'sensei', p: ['よる', 'に', 'おに', 'が', 'くる'], cz: 'V noci přijde démon.' },
+    { who: 'kiko', p: ['わかる'], cz: 'Rozumím!' },
+    { who: 'kiko', p: ['しろ', 'を', 'まもる'], cz: 'Ochráním hrad!' },
+    { who: 'narr', p: ['かみなり', 'だ'], cz: 'Hrom!' },
+    { who: 'oni', p: ['ぼく', 'は', 'つよい'], cz: 'Jsem silný!' },
+    { who: 'kiko', p: ['みんな', 'を', 'まもる'], cz: 'Ochráním všechny!' },
+    { who: 'narr', p: ['あさ', 'だ'], cz: 'Je ráno.' },
+    { who: 'narr', p: ['さくら', 'は', 'きれい'], cz: 'Sakura je krásná.' },
+    { who: 'sensei', p: ['すごい'], cz: 'Úžasné!' },
+    { who: 'sensei', p: ['ありがとう'], cz: 'Děkuju.' },
+  ], q: [
+    { q: 'Kdo přijde v noci?', o: ['démon', 'učitel', 'kočka'] },
+    { q: 'Co chce Kiko ochránit?', o: ['hrad', 'loď', 'rybník'] },
+  ] },
+];
+
+// Rady pro „dvojčata“ – znaky, které se pletou. Klíč = dva znaky v libovolném pořadí.
+const TWIN_TIPS = {
+  'きさ': 'き má nahoře DVĚ vodorovné čárky, さ jen JEDNU.',
+  'さち': 'Obě mají nahoře čárku. Oblouček さ je otevřený doprava (jako c), bříško ち je otočené na druhou stranu.',
+  'くそ': 'く je jen jeden zobáček <. そ má nahoře klikatou čárku a dole se vlní jako had.',
+  'かく': 'か má vedle sebe malou čárku – jako výkřik karatisty. く je jen zobáček <.',
+  'るろ': 'る má na konci kličku (jako ocásek), ろ žádnou kličku nemá.',
+  'ぬめ': 'ぬ má na konci kličku, め ji nemá.',
+  'はほ': 'ほ má vpravo nahoře DVĚ vodorovné čárky, は jen jednu.',
+  'いり': 'い má dvě čárky skoro stejně dlouhé, u り je pravá čára mnohem delší.',
+  'こに': 'に má navíc svislou čáru vlevo, こ jsou jen dvě vodorovné.',
+  'あお': 'お má vpravo nahoře tečku (golfový míček), あ má svislou čáru křížem.',
+  'ねれ': 'ね má na konci kličku, れ končí kopnutím ven.',
+  'れわ': 'わ se na konci stáčí dovnitř do oblouku, れ kopne ven.',
+  'ねわ': 'ね má na konci kličku, わ jen oblouk bez kličky.',
+};
 
 // Dílna – stavění vlastních vět
 const WORKSHOP = [

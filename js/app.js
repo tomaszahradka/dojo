@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -75,16 +75,27 @@ function freshState() {
     stats: { lessons: 0, correct: 0, wrong: 0, perfect: 0, ms: 0, traces: 0 },
     settings: { romaji: 'auto', sound: true },
     unitDone: {}, bossDone: false, lastSync: 0, syncError: '', workshop: [], name: 'Lumír',
+    // v1.4: mince jako účetní kniha (vydělané / utracené) – sloučení dvou zařízení pak nevrací nákupy
+    earned: 0, spent: 0, sealed: {}, exams: {}, stories: {}, conf: {}, ink: 'ink_tush', kiko: [],
   };
 }
+const SHOP_ITEMS = () => [...THEMES, ...INKS, ...KIKO_ITEMS];
+const priceSum = (owned) => (owned || []).reduce((a, id) => a + ((SHOP_ITEMS().find((x) => x.id === id) || {}).price || 0), 0);
 function migrate(s) {
   const f = freshState();
+  const legacyCoins = s.earned === undefined;
   for (const k in f) if (s[k] === undefined) s[k] = f[k];
   for (const k in f.stats) if (s.stats[k] === undefined) s.stats[k] = f.stats[k];
   for (const k in f.settings) if (s.settings[k] === undefined) s.settings[k] = f.settings[k];
+  if (s.settings.newPerDay === undefined) s.settings.newPerDay = 8;
+  if (s.settings.master === undefined) s.settings.master = false;
+  if (legacyCoins) { s.spent = priceSum(s.owned); s.earned = (s.coins || 0) + s.spent; }
+  s.coins = s.earned - s.spent;
   s.v = 1;
   return s;
 }
+function earn(n) { n = Math.max(0, Math.round(n)); S.earned += n; S.coins = S.earned - S.spent; return n; }
+function spend(n) { S.spent += n; S.coins = S.earned - S.spent; }
 function loadState(pid) {
   try { const raw = localStorage.getItem(`${LS_STATE}.${pid}`); if (raw) return migrate(JSON.parse(raw)); } catch (e) { /* poškozená data */ }
   return freshState();
@@ -101,7 +112,15 @@ function mergeStates(local, remote) {
   m.cards = { ...b.cards, ...m.cards };
   m.unitDone = { ...b.unitDone, ...m.unitDone };
   m.bossDone = m.bossDone || b.bossDone;
-  m.coins = Math.max(m.coins, b.coins); m.xp = Math.max(m.xp, b.xp);
+  // stará kopie bez účetní knihy (před v1.4) má mince „maximované“ – když tu už je pokrok, věříme místní knize
+  const bLegacy = remote.earned === undefined && Object.keys(local.items || {}).length > 0;
+  m.earned = Math.max(m.earned, bLegacy ? 0 : b.earned);
+  m.spent = Math.max(m.spent, b.spent, priceSum([...new Set([...b.owned, ...m.owned])]));
+  m.coins = m.earned - m.spent; m.xp = Math.max(m.xp, b.xp);
+  m.sealed = { ...b.sealed, ...m.sealed };
+  m.stories = { ...b.stories, ...m.stories };
+  for (const [k, v] of Object.entries(b.exams)) if (!m.exams[k] || (v.stars || 0) > (m.exams[k].stars || 0)) m.exams[k] = v;
+  for (const [k, v] of Object.entries(b.conf)) if (m.conf[k] === undefined) m.conf[k] = v;
   m.days = [...new Set([...b.days, ...m.days])].sort();
   m.owned = [...new Set([...b.owned, ...m.owned])];
   for (const k in m.stats) m.stats[k] = Math.max(m.stats[k] || 0, b.stats[k] || 0);
@@ -335,6 +354,9 @@ function buildSummary() {
     lessons: S.stats.lessons, correct: S.stats.correct, wrong: S.stats.wrong, minutes: Math.round(S.stats.ms / 60000),
     accuracyRecent: Math.round(accuracy() * 100), dueNow: dueItems().length,
     settings: S.settings, theme: S.theme, weak, items,
+    belt: currentBelt() ? currentBelt().cz : '', exams: S.exams, sealed: Object.keys(S.sealed).length, stories: Object.keys(S.stories).length,
+    newToday: newToday(), energyLimit: energyLimit(), earned: S.earned, spent: S.spent, master: !!S.settings.master,
+    twins: twinPairs(3).map((p) => p.map((id) => itemLabel(id).jp).join('/')).join(', '),
   };
 }
 
@@ -394,7 +416,7 @@ async function openCfg(secret, c) {
 const isUnlocked = () => !window.ENC_CONFIG || !!getCfg();
 
 // ---------- maskot Kiko ----------
-const KIKO = `<svg class="kiko" viewBox="0 0 120 110" aria-hidden="true">
+const KIKO_BODY = `
 <path d="M16 6 L52 40 L20 60 Z" fill="#E8742C"/><path d="M104 6 L68 40 L100 60 Z" fill="#E8742C"/>
 <path d="M23 19 L42 40 L26 51 Z" fill="#5A3A2E"/><path d="M97 19 L78 40 L94 51 Z" fill="#5A3A2E"/>
 <path d="M60 30 C96 30 113 55 107 70 C99 92 79 104 60 104 C41 104 21 92 13 70 C7 55 24 30 60 30 Z" fill="#F08A3C"/>
@@ -404,7 +426,22 @@ const KIKO = `<svg class="kiko" viewBox="0 0 120 110" aria-hidden="true">
 <circle cx="43.8" cy="63.5" r="1.8" fill="#fff"/><circle cx="79.8" cy="63.5" r="1.8" fill="#fff"/>
 <ellipse cx="60" cy="86" rx="5.5" ry="3.8" fill="#2A2320"/>
 <ellipse cx="31" cy="80" rx="6" ry="3" fill="#F7B3A0" opacity=".7"/><ellipse cx="89" cy="80" rx="6" ry="3" fill="#F7B3A0" opacity=".7"/>
-</svg>`;
+`;
+// Doplňky z obchodu (kreslí se přes lišku; meč a šátek pod/vedle hlavy)
+const KIKO_PARTS = {
+  k_bokken: { back: true, svg: '<path d="M96 108 L117 26" stroke="#B07A45" stroke-width="5" stroke-linecap="round"/><path d="M98 98 L108 101" stroke="#5A3A2E" stroke-width="6" stroke-linecap="round"/>' },
+  k_scarf: { svg: '<path d="M26 97 C45 106 75 106 94 97 L96 107 C76 113 44 113 24 107 Z" fill="#2F6FD6"/><path d="M82 104 L92 110 L80 110 Z" fill="#1F4F9E"/>' },
+  k_band: { svg: '<path d="M15 47 C40 40 80 40 105 47 L104 54 C80 48 40 48 16 54 Z" fill="#D9412B"/><path d="M104 49 L117 43 L115 53 Z M104 51 L116 60 L108 61 Z" fill="#B8331F"/><circle cx="60" cy="47" r="3.6" fill="#fff"/>' },
+  k_shades: { svg: '<rect x="30" y="59" width="23" height="13" rx="5" fill="#1F2A44"/><rect x="67" y="59" width="23" height="13" rx="5" fill="#1F2A44"/><path d="M53 64 L67 64" stroke="#1F2A44" stroke-width="3"/><path d="M34 62 L40 62" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".6"/>' },
+  k_mask: { svg: '<g transform="translate(18 50) rotate(-18)"><path d="M-7 -11 L-4 -20 L-1 -11 Z M1 -11 L4 -20 L7 -11 Z" fill="#FFF6EA"/><ellipse rx="10.5" ry="12.5" fill="#D9412B"/><path d="M-6 -3 L-2 -1 M6 -3 L2 -1" stroke="#2A2320" stroke-width="2" stroke-linecap="round"/><path d="M-5 5 Q0 9 5 5" stroke="#2A2320" stroke-width="2" fill="none"/></g>' },
+  k_crown: { svg: '<path d="M43 31 L47 15 L54 25 L60 10 L66 25 L73 15 L77 31 Z" fill="#F2C94C" stroke="#C9962B" stroke-width="1.5" stroke-linejoin="round"/><circle cx="60" cy="22" r="2.4" fill="#D9412B"/>' },
+};
+function kiko(items) {
+  const on = (items || (typeof S !== 'undefined' && S.kiko) || []).filter((id) => KIKO_PARTS[id]);
+  const back = on.filter((id) => KIKO_PARTS[id].back).map((id) => KIKO_PARTS[id].svg).join('');
+  const front = on.filter((id) => !KIKO_PARTS[id].back).map((id) => KIKO_PARTS[id].svg).join('');
+  return `<svg class="kiko" viewBox="0 0 120 112" aria-hidden="true">${back}${KIKO_BODY}${front}</svg>`;
+}
 const KIKO_LINES = [
   'いくぞ! Jdeme na to!', 'Krok za krokem. Ani nindža nespadl z nebe.', 'Chyby jsou v pohodě – tak se učí i mistři.',
   'Dnešní trénink = silnější zítřek. がんばる!', 'Pět minut denně a budeš číst jako v Japonsku.', 'Tvůj dech je klidný, tvoje mysl ostrá. Začneme?',
@@ -497,7 +534,7 @@ function pinPad(title, sub, onDone, extra = '') {
   let busy = false;
   root.innerHTML = `
     <div class="lock">
-      ${KIKO}
+      ${kiko()}
       <h1>${title}</h1>
       <p class="muted">${sub}</p>
       <div class="dots">${[0, 1, 2, 3].map(() => '<i></i>').join('')}</div>
@@ -646,7 +683,7 @@ function renderPicker() {
   const list = getProfiles();
   root.innerHTML = `
     <div class="lock picker">
-      ${KIKO}
+      ${kiko()}
       <h1>Kdo se bude učit?</h1>
       <div class="profiles">${list.map((p) => `
         <button class="prof ${P && P.id === p.id ? 'on' : ''}" data-p="${esc(p.id)}">
@@ -673,7 +710,7 @@ function renderPicker() {
 function renderAddProfile() {
   root.innerHTML = `
     <div class="lock picker">
-      ${KIKO}
+      ${kiko()}
       <h1>Nový profil</h1>
       <div class="card form">
         <label>Jméno<input id="pname" maxlength="20" autocomplete="off" placeholder="např. Nikol"></label>
@@ -700,6 +737,78 @@ function renderAddProfile() {
 const profileLink = (p, cfg) => `${location.origin}${location.pathname}?u=${encodeURIComponent(p.id)}${cfg && cfg.linkKey ? `#k=${cfg.linkKey}` : ''}`;
 
 // =====================================================================
+//  v1.4: TEMPO, PEČEŤ, DVOJČATA, PÁSKY, NÁPOVĚDY
+// =====================================================================
+// Kikova energie: kolik NOVÝCH věcí (znaků, slov, vět) za den. Opakování je neomezené.
+const newToday = () => Object.values(S.items).filter((x) => x.first && dateStr(new Date(x.first)) === today()).length;
+const energyLimit = () => +S.settings.newPerDay || 0; // 0 = bez omezení
+const energyLeft = () => (energyLimit() ? Math.max(0, energyLimit() - newToday()) : 99);
+const unitHasNew = (u) => unitItems(u).some((id) => str(id) < 0);
+function energyHtml() {
+  const lim = energyLimit();
+  if (!lim) return '';
+  const left = energyLeft();
+  return `<div class="energy" title="Kikova energie na nové věci"><span>${ic('zap')} Energie na nové</span>
+    <span class="dots">${Array.from({ length: lim }, (_, i) => `<i class="${i < left ? 'on' : ''}"></i>`).join('')}</span></div>`;
+}
+
+// Pečeť mistra: lekce je dokončená a všechno z ní drží i po dalších dnech (síla 3+).
+const sealProgress = (u) => { const ids = unitItems(u); return ids.filter((id) => str(id) >= 3).length / ids.length; };
+function checkSeal(u) {
+  if (S.sealed[u.n] || !S.unitDone[u.n]) return false;
+  if (unitItems(u).every((id) => str(id) >= 3)) { S.sealed[u.n] = today(); logEvent({ type: 'seal', unit: u.n }); return true; }
+  return false;
+}
+
+// Dvojčata: dvojice, které se pletou (z vlastních chyb + známé podobné znaky s častými chybami).
+const twinKey = (a, b) => [a, b].sort().join('|');
+function noteConfusion(given, expected) {
+  if (!given || !expected || given === expected) return;
+  let a = null, b = null;
+  if (KANA[given] && KANA[expected]) { a = 'k:' + given; b = 'k:' + expected; } else if (WORD_BY_ID[given] && WORD_BY_ID[expected]) { a = 'w:' + given; b = 'w:' + expected; }
+  if (!a) return;
+  const k = twinKey(a, b);
+  S.conf[k] = Math.max(0, S.conf[k] || 0) + 1;
+}
+function twinPairs(max = 3) {
+  // známé podobné znaky, které mají obě strany aspoň 2 chyby → přidat jednou jako dvojčata
+  for (const g of CONFUSE) {
+    const ch = [...g];
+    for (let i = 0; i < ch.length; i++) for (let j = i + 1; j < ch.length; j++) {
+      const a = 'k:' + ch[i], b = 'k:' + ch[j], k = twinKey(a, b);
+      if (S.conf[k] === undefined && S.items[a] && S.items[b] && S.items[a].bad >= 2 && S.items[b].bad >= 2) S.conf[k] = 2;
+    }
+  }
+  return Object.entries(S.conf).filter(([k, n]) => n >= 2 && k.split('|').every((id) => S.items[id] && itemExists(id)))
+    .sort((x, y) => y[1] - x[1]).slice(0, max).map(([k]) => k.split('|'));
+}
+function twinTip(a, b) {
+  const x = splitId(a)[1], y = splitId(b)[1];
+  return TWIN_TIPS[x + y] || TWIN_TIPS[y + x] || '';
+}
+
+// Pásky
+const beltByN = (n) => BELTS.find((b) => b.n === n);
+const beltById = (id) => BELTS.find((b) => b.id === id);
+const beltDone = (b) => !!S.exams[b.id];
+const examOpen = (b) => !!S.unitDone[b.n];
+function currentBelt() { let c = null; for (const b of BELTS) if (beltDone(b)) c = b; return c; }
+const beltSvg = (b, w = 34) => `<svg class="belt" viewBox="0 0 40 24" width="${w}" aria-hidden="true"><rect x="1" y="7" width="38" height="9" rx="2" fill="${b.color}" stroke="${b.edge}"/><path d="M17 11 L11 23 L16 22 L19 14 Z M23 11 L29 23 L24 22 L21 14 Z" fill="${b.color}" stroke="${b.edge}"/><rect x="16" y="5" width="8" height="13" rx="2" fill="${b.color}" stroke="${b.edge}"/></svg>`;
+const starsHtml = (n, max = 3) => `<span class="stars">${Array.from({ length: max }, (_, i) => ic('star', i < n ? 'on' : '')).join('')}</span>`;
+const storyById = (id) => STORIES.find((x) => x.id === id);
+const storyOpen = (st) => { const b = BELTS.find((x) => x.story === st.id); return b ? beltDone(b) : !!S.unitDone[st.u]; };
+
+// Nápovědy: v lekcích 1–4 zdarma, pak 1× za lekci zdarma a další za 5 mincí. Režim Mistr: vždy 5 mincí, ale ×1,5 mincí za lekci.
+const HINT_PRICE = 5;
+function hintLevel() { if (!L) return 0; if (L.mode === 'unit') return L.unit; if (L.mode === 'exam') return 99; return currentUnit().n; }
+function hintCost() {
+  if (!L) return 0;
+  if (S.settings.master) return HINT_PRICE;
+  if (hintLevel() <= 4) return 0;
+  return L.freeHint ? HINT_PRICE : 0;
+}
+
+// =====================================================================
 //  MAPA CESTY
 // =====================================================================
 function renderMap() {
@@ -707,33 +816,59 @@ function renderMap() {
   const st = streak();
   const r = rank(), nr = nextRank();
   const doneToday = S.days.includes(today());
-  const nodes = UNITS.map((u, i) => {
+  let step = 0;
+  const offOf = () => ['0', '-60px', '0', '60px'][step++ % 4];
+  const nodes = UNITS.map((u) => {
     const p = unitProgress(u);
     const done = !!S.unitDone[u.n];
     const open = unitUnlocked(u);
     const cls = done ? 'done' : open ? 'open' : 'locked';
-    const off = ['0', '-60px', '0', '60px'][i % 4];
     const isCur = open && !done;
-    return `<div class="node-wrap" style="--off:${off}">
-      <button class="node ${cls} ${isCur ? 'cur' : ''}" data-unit="${u.n}" style="--p:${Math.round(p * 100)}">
-        <span class="nk">${open ? u.kana[0] : ic('lock')}</span>
+    let html = `<div class="node-wrap" style="--off:${offOf()}">
+      <button class="node ${cls} ${isCur ? 'cur' : ''} ${S.sealed[u.n] ? 'sealed' : ''}" data-unit="${u.n}" style="--p:${Math.round(p * 100)}">
+        <span class="nk">${open ? u.kana[0] : ic('lock')}</span>${S.sealed[u.n] ? `<span class="seal" title="Pečeť mistra">${ic('stamp')}</span>` : ''}
       </button>
       <div class="nlabel">${u.n}. ${u.title}${isCur ? ' <b>← tady</b>' : ''}</div>
     </div>`;
+    const b = beltByN(u.n);
+    if (b) {
+      const eo = examOpen(b), ed = beltDone(b);
+      html += `<div class="node-wrap" style="--off:${offOf()}">
+        <button class="node exam ${ed ? 'done' : eo ? 'open cur' : 'locked'}" data-exam="${b.id}"><span class="nk">${beltSvg(b, 44)}</span></button>
+        <div class="nlabel">Zkouška: ${esc(b.cz)} ${ed ? starsHtml(S.exams[b.id].stars) : ''}</div>
+      </div>`;
+      const st = b.story && storyById(b.story);
+      if (st) {
+        const so = storyOpen(st), sd = !!S.stories[st.id];
+        html += `<div class="node-wrap" style="--off:${offOf()}">
+          <button class="node story ${sd ? 'done' : so ? 'open cur' : 'locked'}" data-story="${st.id}"><span class="nk">${ic(so ? 'book-open' : 'lock')}</span></button>
+          <div class="nlabel">Příběh: ${esc(st.title)}</div>
+        </div>`;
+      }
+    }
+    return html;
   }).join('');
+  const pairs = twinPairs(3);
+  const cu = currentUnit();
+  const tired = energyLimit() && energyLeft() === 0 && unitHasNew(cu) && unitUnlocked(cu);
+  const belt = currentBelt();
   const boss = bossUnlocked();
   root.innerHTML = shell(`
     <section class="hello">
-      ${KIKO}
-      <div class="bubble">${doneToday ? 'Dnes už máš splněno! Můžeš pokračovat, nebo si dát pauzu.' : pick(KIKO_LINES)}</div>
+      ${kiko()}
+      <div class="bubble">${tired ? 'Dnes ses naučil spoustu nového! Teď se ti to musí v hlavě uležet – zítra budu mít zase sílu na nové znaky. Zatím můžeš trénovat, kreslit nebo číst příběhy.' : doneToday ? 'Dnes už máš splněno! Můžeš pokračovat, nebo si dát pauzu.' : pick(KIKO_LINES)}</div>
     </section>
+    ${energyHtml()}
     <section class="rankbar">
-      <div><span class="rk">${r.k}</span> ${r.cz}</div>
+      <div class="rkrow"><span><span class="rk">${r.k}</span> ${r.cz}</span><span class="beltchip">${belt ? `${beltSvg(belt, 26)} ${esc(belt.cz)}` : `${ic('award')} První pásek po lekci 2`}</span></div>
       <div class="xpbar"><i style="width:${nr ? Math.round(((S.xp - r.xp) / (nr.xp - r.xp)) * 100) : 100}%"></i></div>
       <div class="muted small">${nr ? `${S.xp} / ${nr.xp} XP do „${nr.cz}“` : `${S.xp} XP – nejvyšší hodnost!`}</div>
     </section>
     ${due >= 3 ? `<button class="review-card" data-review>
       <span class="big">${ic('repeat')}</span><span><b>Trénink</b><br><span class="muted">${due} věcí čeká na zopakování · cca ${Math.max(2, Math.round(due / 4))} min</span></span>
+    </button>` : ''}
+    ${pairs.length ? `<button class="review-card twins-card" data-twins>
+      <span class="big">${ic('copy')}</span><span><b>Dvojčata</b><br><span class="muted">${pairs.map((p) => p.map((id) => { const l = itemLabel(id); return `${l.jp} <small>(${esc(l.r)})</small>`; }).join(' / ')).join(' · ')} – tyhle se ti pletou</span></span>
     </button>` : ''}
     <h2 class="world">${WORLD.title}</h2>
     <div class="path">${nodes}
@@ -752,6 +887,13 @@ function renderMap() {
     startLesson('boss');
   };
   const rv = $('[data-review]'); if (rv) rv.onclick = () => startLesson('review');
+  const tw = $('[data-twins]'); if (tw) tw.onclick = () => startLesson('twins');
+  $$('[data-exam]').forEach((b) => b.onclick = () => openExam(beltById(b.dataset.exam)));
+  $$('[data-story]').forEach((b) => b.onclick = () => {
+    const st = storyById(b.dataset.story);
+    if (!storyOpen(st)) { const bb = BELTS.find((x) => x.story === st.id); return toast(`Příběh se odemkne po zkoušce: ${bb ? bb.cz : 'pásek'}.`); }
+    openStory(st);
+  });
   $('[data-wish]').onclick = openWish;
 }
 
@@ -767,10 +909,94 @@ function openUnit(u) {
     <p class="muted">${words.length} slovíček${sents.length ? ` · ${sents.length} vět` : ''} · pokrok ${p} %</p>
     <div class="prog"><i style="width:${p}%"></i></div>
     <p class="small muted">Odměna: karta <b>${CARD_BY_ID[u.card].k}</b> ${S.cards[u.card] ? ic('check') + ' získaná' : ''}</p>
-    <button class="btn primary wide" data-start>${done ? 'Procvičit znovu' : p > 0 ? 'Pokračovat' : 'Začít lekci'}</button>
+    ${done ? `<p class="small">${ic('stamp')} <b>Pečeť mistra:</b> ${S.sealed[u.n] ? `získaná ${S.sealed[u.n]}` : `${Math.round(sealProgress(u) * 100)} % pevně naučeno. Opakuj tuhle lekci i v dalších dnech – až všechno vydrží, dostaneš pečeť a 40 mincí.`}</p>` : ''}
+    ${!done && energyLimit() && energyLeft() === 0 && unitHasNew(u) ? `<div class="mnemo">${ic('zap')} Kiko už dnes nemá sílu na nové věci – nové znaky se musí přes noc uležet. Teď si můžeš tuhle lekci jen procvičit (taky za mince!).</div>` : ''}
+    <button class="btn primary wide" data-start>${done ? 'Procvičit znovu' : energyLimit() && energyLeft() === 0 && unitHasNew(u) ? 'Procvičit' : p > 0 ? 'Pokračovat' : 'Začít lekci'}</button>
     <button class="btn wide ghost" data-close>Zavřít</button>`);
   $('[data-start]', sh).onclick = () => { closeModal(); startLesson('unit', u); };
   $('[data-close]', sh).onclick = closeModal;
+}
+
+function openExam(b) {
+  if (!examOpen(b)) return toast(`Zkoušku otevřeš, až dokončíš lekci ${b.n}.`);
+  const best = S.exams[b.id] ? S.exams[b.id].stars : 0;
+  const sh = modal(`<div class="center">${beltSvg(b, 110)}</div>
+    <h2 class="center">Zkouška: ${esc(b.cz)}</h2>
+    <p class="muted">Směs všeho z lekcí 1–${b.n}: znaky, poslech, slova, obtahování. Nedá se propadnout – dostaneš 1 až 3 hvězdy a zkoušku můžeš kdykoli zopakovat.</p>
+    ${best ? `<p class="center">Tvůj rekord: ${starsHtml(best)}</p>` : `<p class="small">Odměna: ${esc(b.cz)}, karta <b>${CARD_BY_ID[b.card].k}</b>, mince za hvězdy${b.story ? ' a nový příběh' : ''}.</p>`}
+    <p class="small muted">${ic('star')} 3 hvězdy = aspoň 90 % · 2 hvězdy = aspoň 75 %</p>
+    <button class="btn primary wide" data-go-exam>${best ? 'Zkusit znovu' : 'Začít zkoušku'}</button>
+    <button class="btn wide ghost" data-close>Zavřít</button>`);
+  $('[data-go-exam]', sh).onclick = () => { closeModal(); startLesson('exam', null, b); };
+  $('[data-close]', sh).onclick = closeModal;
+}
+
+// ---------- Kikovy příběhy (mini-manga) ----------
+const WHO = {
+  kiko: { cz: 'Kiko' }, narr: { cz: '' }, oni: { cz: 'Démon', ic: 'ghost', col: '#D9412B' }, sensei: { cz: 'Mistr', ic: 'graduation-cap', col: '#2E4A7D' },
+  ani: { cz: 'Starší brácha', ic: 'user-round', col: '#5C9E5A' }, otouto: { cz: 'Mladší bráška', ic: 'baby', col: '#E2A33B' }, hito: { cz: '???', ic: 'circle-help', col: '#7A6E5D' },
+};
+function openStory(st) {
+  let shown = 1;
+  const panelHtml = (pn, i) => {
+    const w = WHO[pn.who] || WHO.narr;
+    const text = pn.p.join('');
+    const line = `<span class="jsent">${pn.p.map((p) => jpPart(p)).join('')}</span>`;
+    if (pn.who === 'narr') return `<div class="panel narr" style="--i:${i}"><div class="cap">${line} ${speakBtn(text)}</div><button class="tr" data-tr>${ic('languages')} Překlad</button><div class="trx hid">${esc(pn.cz)}</div></div>`;
+    const av = pn.who === 'kiko' ? kiko() : `<span class="av2" style="--c:${w.col}">${ic(w.ic)}</span>`;
+    return `<div class="panel ${i % 2 ? 'rt' : ''}" style="--i:${i}"><div class="who">${av}<small>${esc(w.cz)}</small></div>
+      <div class="bub">${line} ${speakBtn(text)}<button class="tr" data-tr>${ic('languages')} Překlad</button><div class="trx hid">${esc(pn.cz)}</div></div></div>`;
+  };
+  const draw = () => {
+    const done = shown >= st.panels.length;
+    root.innerHTML = `<div class="lesson story-screen">
+      <div class="ltop"><button class="icon x" data-sq aria-label="Zavřít">${ic('x')}</button><div class="bar"><i style="width:${Math.round(shown / st.panels.length * 100)}%"></i></div></div>
+      <div class="lbody"><h2 class="center">${ic('book-open')} ${esc(st.title)}</h2>
+        <div class="manga">${st.panels.slice(0, shown).map(panelHtml).join('')}</div></div>
+      <div class="lfoot"><button class="btn primary wide" data-sn>${done ? 'Otázky k příběhu' : 'Dál'}</button></div></div>`;
+    $$('[data-tr]').forEach((b) => b.onclick = () => { b.nextElementSibling.classList.toggle('hid'); });
+    $('[data-sq]').onclick = () => go('map');
+    $('[data-sn]').onclick = () => { if (done) quiz(); else { shown++; draw(); } };
+    const body = $('.lbody'); body.scrollTop = body.scrollHeight;
+    const last = st.panels[shown - 1];
+    setTimeout(() => speak(last.p.join('')), 250);
+  };
+  const quiz = () => {
+    let qi = 0, good = 0;
+    const ask = () => {
+      const q = st.q[qi];
+      const opts = shuffle(q.o.map((o, i) => ({ o, ok: i === 0 })));
+      root.innerHTML = `<div class="lesson"><div class="ltop"><button class="icon x" data-sq aria-label="Zavřít">${ic('x')}</button><div class="bar"><i style="width:${Math.round(qi / st.q.length * 100)}%"></i></div></div>
+        <div class="lbody"><div class="prompt"><p class="q">${esc(q.q)}</p></div><div class="opts">${opts.map((x, i) => `<button class="opt" data-qi="${i}">${esc(x.o)}</button>`).join('')}</div></div>
+        <div class="lfoot"><button class="btn ghost small" data-back>${ic('book-open')} Přečíst znovu</button></div></div>`;
+      $('[data-sq]').onclick = () => go('map');
+      $('[data-back]').onclick = () => { shown = st.panels.length; draw(); };
+      $$('[data-qi]').forEach((b) => b.onclick = () => {
+        const x = opts[+b.dataset.qi];
+        $$('[data-qi]').forEach((y) => { y.disabled = true; if (opts[+y.dataset.qi].ok) y.classList.add('right'); });
+        if (!x.ok) b.classList.add('wrong'); else good++;
+        beep(x.ok);
+        $('.lfoot').innerHTML = `<div class="fb ${x.ok ? 'ok' : 'bad'}"><div class="fbh">${x.ok ? ic('circle-check') + ' ' + pick(PRAISE) : ic('lightbulb') + ' Správně je: ' + esc(q.o[0])}</div><button class="btn ${x.ok ? 'green' : 'orange'} wide" data-qn>Pokračovat</button></div>`;
+        $('[data-qn]').onclick = () => { qi++; if (qi < st.q.length) ask(); else finish(); };
+      });
+    };
+    const finish = () => {
+      const first = !S.stories[st.id];
+      let bonus = 0;
+      if (first) { S.stories[st.id] = today(); bonus = earn(25); }
+      if (!S.days.includes(today())) S.days.push(today());
+      logEvent({ type: 'story', story: st.id, good, total: st.q.length });
+      save(); sync();
+      if (first) confetti();
+      root.innerHTML = `<div class="result">${kiko()}<h1>Příběh přečten! ${ic('book-open')}</h1>
+        <div class="resstats"><div><b>${good}/${st.q.length}</b><span>otázek</span></div>${bonus ? `<div><b>+${bonus}</b><span>${ic('coins')} mincí</span></div>` : ''}</div>
+        <p class="muted">Všechny věty z příběhu už umíš přečíst. すごい!</p>
+        <button class="btn primary wide" data-home>Zpět na cestu</button></div>`;
+      $('[data-home]').onclick = () => go('map');
+    };
+    ask();
+  };
+  draw();
 }
 
 function openWish() {
@@ -831,21 +1057,23 @@ function reviewPick(n, maxUnit, exclude) {
   return shuffle(ids.slice(0, n + 3)).slice(0, n);
 }
 
-function startLesson(mode, unit) {
+const UNGRADED = ['intro', 'tip', 'twins_intro'];
+function startLesson(mode, unit, belt) {
   const q = [];
   const newIds = [];
-  const graded = () => q.filter((x) => !['intro', 'tip'].includes(x.t)).length;
+  const graded = () => q.filter((x) => !UNGRADED.includes(x.t)).length;
   if (mode === 'unit') {
-    if (unit.tip && !S.tips[unit.tip]) q.push({ t: 'tip', tip: unit.tip });
+    const room = energyLeft(); // Kikova energie – kolik nových věcí ještě dnes
+    if (unit.tip && !S.tips[unit.tip] && room > 0) q.push({ t: 'tip', tip: unit.tip });
     const kNew = [...unit.kana].filter((k) => !S.items['k:' + k]);
-    const target = newTarget() + (unit.n === 7 ? 1 : 0);
-    if (kNew.length) newIds.push(...kNew.slice(0, target).map((k) => 'k:' + k));
+    const target = Math.min(room, newTarget() + (unit.n === 7 ? 1 : 0));
+    if (room <= 0) { /* dnes už jen opakování */ } else if (kNew.length) newIds.push(...kNew.slice(0, target).map((k) => 'k:' + k));
     else {
       const wNew = WORDS.filter((w) => w.u === unit.n && !S.items['w:' + w.id]);
       if (wNew.length) newIds.push(...wNew.slice(0, Math.min(3, target)).map((w) => 'w:' + w.id));
       else {
         const sNew = SENTENCES.filter((s) => s.u === unit.n && !S.items['s:' + s.id]);
-        newIds.push(...sNew.slice(0, 2).map((s) => 's:' + s.id));
+        newIds.push(...sNew.slice(0, Math.min(2, target)).map((s) => 's:' + s.id));
       }
     }
     const later = [];
@@ -874,12 +1102,32 @@ function startLesson(mode, unit) {
   } else if (mode === 'boss') {
     const all = Object.keys(S.items).filter(itemExists);
     q.push(...shuffle(all).slice(0, 15).map((id) => exercisesFor(id, 'review')));
+  } else if (mode === 'twins') {
+    const pairs = twinPairs(3);
+    const tail = [];
+    for (const pair of pairs) {
+      q.push({ t: 'twins_intro', pair });
+      const asks = shuffle([pair[0], pair[1], pair[0], pair[1]]);
+      asks.slice(0, 3).forEach((id) => q.push({ t: 'twins_q', id, pair }));
+      tail.push({ t: 'twins_q', id: asks[3], pair });
+    }
+    q.push(...shuffle(tail));
+  } else if (mode === 'exam') {
+    const pool = Object.keys(S.items).filter((id) => itemExists(id) && itemUnit(id) <= belt.n);
+    const ks = shuffle(pool.filter((id) => id.startsWith('k:'))), ws = shuffle(pool.filter((id) => id.startsWith('w:'))), ss = shuffle(pool.filter((id) => id.startsWith('s:')));
+    const kT = ['r2k', 'k2r', ...(canSpeak() ? ['listen', 'listen'] : ['r2k'])], wT = ['w_cz2jp', 'w_build', 'w_meaning', ...(canSpeak() ? ['w_listen'] : [])];
+    ks.slice(0, 6).forEach((id, i) => q.push({ t: i === 0 ? 'trace' : kT[i % kT.length], id }));
+    ws.slice(0, ss.length ? 5 : 7).forEach((id, i) => q.push({ t: wT[i % wT.length], id }));
+    ss.slice(0, 2).forEach((id, i) => q.push({ t: i ? 's_meaning' : 's_build', id }));
+    const first = q.shift();
+    shuffle(q); q.splice(2, 0, first); // obtahování ne hned na začátku
+    if (ks.length >= 4) q.splice(5, 0, { t: 'match' });
   }
   if (!q.length) { toast('Tady zatím není co procvičovat.'); return; }
   L = {
-    id: uid(), mode, unit: unit ? unit.n : 0, q, i: 0, start: now(), exStart: now(),
-    correct: 0, wrong: 0, newIds, retried: new Set(), hint: false, answers: [], mistakesById: {},
-    total: q.filter((x) => !['intro', 'tip'].includes(x.t)).length,
+    id: uid(), mode, unit: unit ? unit.n : 0, belt: belt ? belt.id : '', q, i: 0, start: now(), exStart: now(),
+    correct: 0, wrong: 0, newIds, retried: new Set(), hint: false, freeHint: false, answers: [], mistakesById: {},
+    total: q.filter((x) => !UNGRADED.includes(x.t)).length,
   };
   history.pushState({ lesson: true }, '');
   renderEx();
@@ -892,7 +1140,7 @@ function lessonShell(body, foot = '') {
     <div class="ltop">
       <button class="icon x" data-quit aria-label="Ukončit">${ic('x')}</button>
       <div class="bar"><i style="width:${pct}%"></i></div>
-      ${L.mode === 'boss' ? `<span class="pill">${ic('crown')}</span>` : ''}
+      ${L.mode === 'boss' ? `<span class="pill">${ic('crown')}</span>` : L.mode === 'exam' ? `<span class="pill">${beltSvg(beltById(L.belt), 26)}</span>` : L.mode === 'twins' ? `<span class="pill">${ic('copy')}</span>` : ''}
     </div>
     <div class="lbody">${body}</div>
     <div class="lfoot">${foot}</div>
@@ -938,15 +1186,16 @@ function answer(ex, ok, info = {}) {
   }
   if (ok) L.correct++; else L.wrong++;
   L.answers.push({ ok });
+  if (!ok) noteConfusion(info.given, info.expected);
   logEvent({
     type: 'answer', lesson: L.id, mode: L.mode, unit: L.unit, item: ex.id || ids.join(','), ex: ex.t,
     ok: ok ? 1 : 0, ms, hint: L.hint ? 1 : 0, given: info.given || '', expected: info.expected || '', retry: ex.retry ? 1 : 0,
   });
   // chybnou otázku zopakujeme o kousek později (jednou)
-  if (!ok && ex.id && !L.retried.has(ex.id) && L.mode !== 'boss') {
+  if (!ok && ex.id && !L.retried.has(ex.id) && L.mode !== 'boss' && L.mode !== 'exam') {
     L.retried.add(ex.id);
     const pos = Math.min(L.q.length, L.i + 3);
-    L.q.splice(pos, 0, { ...exercisesFor(ex.id, 'review'), retry: true });
+    L.q.splice(pos, 0, L.mode === 'twins' && ex.pair ? { t: 'twins_q', id: ex.id, pair: ex.pair, retry: true } : { ...exercisesFor(ex.id, 'review'), retry: true });
   }
   save();
   beep(ok);
@@ -1004,7 +1253,17 @@ function choice(prompt, options, correctVal, onPick, optCls = '') {
 function hintBtn(html) {
   const h = $('[data-hint]');
   if (!h) return;
-  h.onclick = () => { L.hint = true; h.outerHTML = `<div class="hint">${html}</div>`; };
+  const cost = hintCost();
+  const freeOne = !cost && !S.settings.master && hintLevel() > 4;
+  h.innerHTML = `${ic('lightbulb')} Nápověda${cost ? ` · ${ic('coins')} ${cost}` : freeOne ? ' (1× zdarma)' : ''}`;
+  h.onclick = () => {
+    const c = hintCost();
+    if (c) {
+      if (S.coins >= c) { spend(c); logEvent({ type: 'hint_buy', cost: c, lesson: L.id }); toast(`Nápověda za ${c} mincí`); } else toast('Tahle nápověda je zdarma.');
+    } else if (freeOne) L.freeHint = true;
+    L.hint = true; save();
+    h.outerHTML = `<div class="hint">${html}</div>`;
+  };
 }
 
 // --- jednotlivá cvičení ---
@@ -1147,6 +1406,44 @@ const EX = {
       tryPair();
     });
   },
+  twins_intro(ex) {
+    const card = (id) => {
+      const [t, key] = splitId(id);
+      if (t === 'k') return `<div class="twin"><div class="bigk">${key}</div><div class="rom">${KANA[key].r}</div>${speakBtn(key)}<p class="small">${esc(KANA[key].m)}</p></div>`;
+      const w = WORD_BY_ID[key];
+      return `<div class="twin"><div class="emoji">${wi(w)}</div><div class="wordbig">${jp(w.jp, { force: true })}</div><div class="cz">${esc(w.cz)}</div>${speakBtn(w.jp)}</div>`;
+    };
+    const tip = twinTip(ex.pair[0], ex.pair[1]);
+    lessonShell(`<div class="tag center">${ic('copy')} Dvojčata – tihle dva se ti pletou</div>
+      <div class="twins">${card(ex.pair[0])}${card(ex.pair[1])}</div>
+      ${tip ? `<div class="mnemo">${ic('search')} ${esc(tip)}</div>` : '<p class="small muted center">Podívej se pořádně, v čem se liší. Pak tě vyzkouším.</p>'}`,
+      `<button class="btn primary wide" data-n>Jdeme na to!</button>`);
+    $('[data-n]').onclick = next;
+  },
+  twins_q(ex) {
+    const [t, key] = splitId(ex.id);
+    const other = ex.pair.find((x) => x !== ex.id);
+    const okey = splitId(other)[1];
+    if (t === 'k') {
+      const mode = pick(canSpeak() ? ['k2r', 'r2k', 'listen'] : ['k2r', 'r2k']);
+      const done = (ok, v) => answer(ex, ok, { given: v, expected: key, explain: kanaExplain(key), sayText: key });
+      if (mode === 'k2r') choice(`<p class="q">Který je to?</p><div class="bigk">${key}</div>`, [key, okey].map((c) => ({ html: `<span class="romopt">${KANA[c].r}</span>`, val: c })), key, done, 'grid2');
+      else {
+        choice(mode === 'listen' ? `<p class="q">Poslechni si – který to je?</p>${speakBtn(key, true)}` : `<p class="q">Který znak je „<b>${KANA[key].r}</b>“?</p>`,
+          [key, okey].map((c) => ({ html: `<span class="kopt">${c}</span>`, val: c })), key, done, 'grid2');
+        if (mode === 'listen') setTimeout(() => speak(key), 300);
+      }
+      hintBtn(esc(twinTip(ex.id, other) || KANA[key].m));
+    } else {
+      const w = WORD_BY_ID[key], o = WORD_BY_ID[okey];
+      const done = (ok, v) => answer(ex, ok, { given: v, expected: w.id, explain: wordExplain(w), sayText: w.jp });
+      if (canSpeak() && Math.random() < 0.5) {
+        choice(`<p class="q">Poslechni si – které slovo to je?</p>${speakBtn(w.jp, true)}`, [w, o].map((x) => ({ html: jp(x.jp), val: x.id })), w.id, done);
+        setTimeout(() => speak(w.jp), 300);
+      } else choice(`<p class="q">Co znamená tohle slovo?</p><div class="wordbig">${jp(w.jp)}</div>`, [w, o].map((x) => ({ html: `${wi(x)} ${esc(x.cz)}`, val: x.id })), w.id, done);
+      hintBtn(`Čte se „${romaji(w.jp, w)}“`);
+    }
+  },
   trace(ex) {
     const k = splitId(ex.id)[1];
     lessonShell(`<p class="q">Obtáhni znak <b>${k}</b> (${KANA[k].r})</p>
@@ -1212,9 +1509,10 @@ function awardCard(id) {
 function finishLesson() {
   const graded = L.correct + L.wrong;
   const perfect = L.wrong === 0 && graded >= 4;
-  const coins = L.correct * 2 + 10 + (perfect ? 10 : 0);
+  const master = !!S.settings.master;
+  const coins = earn((L.correct * 2 + 10 + (perfect ? 10 : 0)) * (master ? 1.5 : 1));
   const xp = L.correct * 3 + 10;
-  S.coins += coins; S.xp += xp;
+  S.xp += xp;
   S.stats.lessons++;
   if (perfect) S.stats.perfect++;
   if (!S.days.includes(today())) S.days.push(today());
@@ -1223,6 +1521,29 @@ function finishLesson() {
   if (L.mode === 'unit') {
     const u = UNITS[L.unit - 1];
     if (checkUnitDone(u)) { const c = awardCard(u.card); if (c) newCards.push(c); logEvent({ type: 'unit_done', unit: u.n }); }
+  }
+  // pečeť mistra – zkontrolovat všechny lekce (opakování mohlo dotáhnout i starší)
+  const sealedNow = UNITS.filter((u) => checkSeal(u));
+  const sealBonus = sealedNow.length ? earn(40 * sealedNow.length) : 0;
+  // dvojčata: dvojice bez chyby se zmenší, až zmizí
+  if (L.mode === 'twins') {
+    for (const [k, n] of Object.entries(S.conf)) {
+      const ids = k.split('|');
+      if (n >= 2 && ids.every((id) => L.q.some((x) => x.id === id))) S.conf[k] = ids.some((id) => L.mistakesById[id]) ? n : Math.max(0, n - 2);
+    }
+  }
+  let examResult = null;
+  if (L.mode === 'exam') {
+    const b = beltById(L.belt);
+    const acc = L.correct / Math.max(1, graded);
+    const stars = acc >= 0.9 ? 3 : acc >= 0.75 ? 2 : 1;
+    const prev = S.exams[b.id] ? S.exams[b.id].stars : 0;
+    const first = !prev;
+    const bonus = stars > prev ? earn((stars - prev) * 30) : 0;
+    if (stars > prev) S.exams[b.id] = { stars, d: today() };
+    if (first) { const c = awardCard(b.card); if (c) newCards.push(c); }
+    logEvent({ type: 'exam', belt: b.id, stars, acc: Math.round(acc * 100) });
+    examResult = { b, stars, prev, first, bonus };
   }
   if (L.mode === 'boss') {
     bossResult = L.correct / Math.max(1, graded);
@@ -1238,14 +1559,19 @@ function finishLesson() {
   save();
   sync();
   L = null;
-  if (newCards.length || perfect) confetti();
+  if (newCards.length || perfect || sealedNow.length || (examResult && examResult.stars > examResult.prev)) confetti();
   root.innerHTML = `
   <div class="result">
-    ${KIKO}
-    <h1>${bossResult !== null ? (bossResult >= 0.8 ? ic('crown') + ' Brána draka otevřena!' : 'Skoro! Drak počká.') : perfect ? 'Bez jediné chyby! ' + ic('star') : 'Lekce hotová! ' + ic('party-popper')}</h1>
+    ${kiko()}
+    <h1>${examResult ? (examResult.first ? `${esc(examResult.b.cz)} je tvůj!` : 'Zkouška hotová!') : bossResult !== null ? (bossResult >= 0.8 ? ic('crown') + ' Brána draka otevřena!' : 'Skoro! Drak počká.') : perfect ? 'Bez jediné chyby! ' + ic('star') : 'Lekce hotová! ' + ic('party-popper')}</h1>
+    ${examResult ? `<div class="card center examres">${beltSvg(examResult.b, 90)}<div>${starsHtml(examResult.stars)}</div>
+      <p class="small">${examResult.stars === 3 ? 'Plný počet hvězd! Mistrovský výkon.' : examResult.stars > examResult.prev ? 'Další hvězdu můžeš získat opakováním zkoušky – kdykoli.' : `Tvůj rekord zůstává: ${examResult.prev} ${examResult.prev === 1 ? 'hvězda' : 'hvězdy'}. Zkus to jindy znovu!`}</p>
+      ${examResult.bonus ? `<p><b>+${examResult.bonus}</b> ${ic('coins')} za hvězdy</p>` : ''}
+      ${examResult.first && examResult.b.story ? `<p class="small">${ic('book-open')} Na cestě se ti odemkl nový příběh!</p>` : ''}</div>` : ''}
+    ${sealedNow.map((u) => `<div class="card center sealnote">${ic('stamp')} <b>Pečeť mistra:</b> lekce ${u.n}. ${esc(u.title)} – všechno ti drží i po dnech! <b>+40</b> ${ic('coins')}</div>`).join('')}
     <div class="resstats">
       <div><b>${acc} %</b><span>správně</span></div>
-      <div><b>+${coins}</b><span>${ic('coins')} mincí</span></div>
+      <div><b>+${coins}</b><span>${ic('coins')} mincí${master ? ' (Mistr ×1,5)' : ''}</span></div>
       <div><b>+${xp}</b><span>XP</span></div>
     </div>
     ${learned.length ? `<div class="card"><p class="small muted">Nově umíš:</p><div class="learned">${learned.map((l) => `<span>${l.jp} <i>${esc(l.cz || l.r)}</i></span>`).join('')}</div></div>` : ''}
@@ -1313,6 +1639,13 @@ function brushWidths(st, size) {
   }
   return out;
 }
+function inkPaint(ctx, size, id) {
+  const ink = INKS.find((x) => x.id === (id || S.ink)) || INKS[0];
+  if (!ink.grad) return ink.c;
+  const g = ctx.createLinearGradient(0, 0, size, size);
+  g.addColorStop(0, ink.grad[0]); g.addColorStop(1, ink.grad[1]);
+  return g;
+}
 function drawBrush(ctx, strokes, size, color) {
   ctx.save();
   ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = color; ctx.fillStyle = color;
@@ -1351,7 +1684,7 @@ function makePad(wrap, guideChar) {
     if (e.pointerType === 'pen' && e.pressure > 0) p.push(e.pressure);
     return p;
   };
-  const redraw = () => { k.clearRect(0, 0, size, size); drawBrush(k, pad.strokes, size, '#1F2A44'); };
+  const redraw = () => { k.clearRect(0, 0, size, size); drawBrush(k, pad.strokes, size, inkPaint(k, size)); };
   ink.onpointerdown = (e) => { ink.setPointerCapture(e.pointerId); cur = [pos(e)]; pad.strokes.push(cur); redraw(); };
   ink.onpointermove = (e) => {
     if (!cur) return;
@@ -1530,7 +1863,7 @@ function openTrace(k, box) {
     const sc = traceScore(pad.strokes, k);
     S.stats.traces++;
     logEvent({ type: 'trace', kana: k, score: sc.score, pass: sc.pass ? 1 : 0, lesson: '' });
-    if (sc.pass) { S.coins += 1; toast(`Výborně! Shoda ${sc.score} % · +1 mince`); beep(true); } else toast(`${traceHint(sc, k)} Zkus to ještě jednou.`);
+    if (sc.pass) { earn(1); toast(`Výborně! Shoda ${sc.score} % · +1 mince`); beep(true); } else toast(`${traceHint(sc, k)} Zkus to ještě jednou.`);
     save(); pad.clear();
   };
 }
@@ -1559,7 +1892,7 @@ function renderWorkshop() {
   const tpl = WORKSHOP.find((t) => t.id === wsSel.tpl && tplOpen(t)) || WORKSHOP.find(tplOpen);
   let body;
   if (!tpl) {
-    body = `<div class="card center">${KIKO}<p>Dílnu odemkneš ve 3. lekci, až se naučíš slovo <b>すき</b> (mít rád). Pak tu budeš skládat vlastní japonské věty!</p></div>`;
+    body = `<div class="card center">${kiko()}<p>Dílnu odemkneš ve 3. lekci, až se naučíš slovo <b>すき</b> (mít rád). Pak tu budeš skládat vlastní japonské věty!</p></div>`;
   } else {
     const cands = known.filter((w) => tpl.cats.includes(w.c) && (!tpl.needKam || w.kam));
     const w = wsSel.word && cands.find((x) => x.id === wsSel.word);
@@ -1593,7 +1926,7 @@ function renderWorkshop() {
     const parts = tpl.p.map((p) => (p === '[X]' ? w.jp : p));
     const cz = tpl.cz.replace('{ak}', w.ak || w.cz).replace('{kam}', w.kam || w.cz);
     S.workshop.push({ jp: parts.join(' '), cz, tpl: tpl.id, word: w.id, d: today() });
-    S.coins += 2;
+    earn(2);
     logEvent({ type: 'workshop', tpl: tpl.id, word: w.id, jp: parts.join(' '), cz });
     save(); toast('Uloženo! +2 mince'); renderWorkshop();
   };
@@ -1629,21 +1962,51 @@ function renderCards() {
 // =====================================================================
 //  OBCHOD
 // =====================================================================
+let shopTab = 'themes';
 function renderShop() {
+  const tabs = [['themes', 'image', 'Pozadí'], ['ink', 'brush', 'Štětec'], ['kiko', 'shirt', 'Kiko']];
+  const own = (id) => S.owned.includes(id) || id === 'ink_tush';
+  const buyBtn = (x) => `<button class="btn small ${S.coins >= x.price ? 'primary' : ''}" data-buy="${x.id}">${ic('coins')} ${x.price}</button>`;
+  let list = '';
+  if (shopTab === 'themes') {
+    list = THEMES.map((t) => `<div class="shopitem theme-prev" data-prev="${t.id}"><div class="prev"></div>
+      <div class="si"><b>${esc(t.cz)}</b><br>${S.theme === t.id ? '<span class="muted">Používáš</span>' : own(t.id) ? `<button class="btn small" data-use="${t.id}">Použít</button>` : buyBtn(t)}</div></div>`).join('');
+  } else if (shopTab === 'ink') {
+    list = INKS.map((t) => `<div class="shopitem"><div class="prev inkprev" style="--ink:${t.grad ? `linear-gradient(135deg, ${t.grad[0]}, ${t.grad[1]})` : t.c}"><i></i></div>
+      <div class="si"><b>${esc(t.cz)}</b><br>${S.ink === t.id ? '<span class="muted">Používáš</span>' : own(t.id) ? `<button class="btn small" data-use="${t.id}">Použít</button>` : buyBtn(t)}</div></div>`).join('');
+  } else {
+    list = KIKO_ITEMS.map((t) => {
+      const on = S.kiko.includes(t.id);
+      return `<div class="shopitem"><div class="prev kikoprev">${kiko([t.id])}</div>
+      <div class="si"><b>${esc(t.cz)}</b><br>${own(t.id) ? `<button class="btn small ${on ? '' : 'primary'}" data-wear="${t.id}">${on ? 'Sundat' : 'Nasadit'}</button>` : buyBtn(t)}</div></div>`;
+    }).join('');
+  }
   root.innerHTML = shell(`
-    <p class="muted small">Mince dostáváš za každou správnou odpověď a lekci. Nikdy o ně nepřijdeš kvůli chybám – utratit je můžeš jen tady za vzhled dojo.</p>
-    <div class="shop">${THEMES.map((t) => {
-      const own = S.owned.includes(t.id), on = S.theme === t.id;
-      return `<div class="shopitem theme-prev" data-prev="${t.id}">
-        <div class="prev"></div>
-        <div class="si"><b>${esc(t.cz)}</b><br>${on ? '<span class="muted">Používáš</span>' : own ? `<button class="btn small" data-use="${t.id}">Použít</button>` : `<button class="btn small ${S.coins >= t.price ? 'primary' : ''}" data-buy="${t.id}">${ic('coins')} ${t.price}</button>`}</div>
-      </div>`;
-    }).join('')}</div>`, 'shop');
-  $$('[data-use]').forEach((b) => b.onclick = () => { S.theme = b.dataset.use; save(); logEvent({ type: 'theme', theme: S.theme }); renderShop(); });
+    <p class="muted small">Mince dostáváš za lekce, zkoušky, příběhy a pečetě. Kvůli chybám o ně nikdy nepřijdeš.</p>
+    <div class="card master ${S.settings.master ? 'on' : ''}">
+      <div class="kv"><span>${ic('swords')} <b>Režim Mistr</b><br><span class="small muted">Nápovědy stojí ${HINT_PRICE} mincí, ale za každou lekci dostaneš ×1,5 mincí. Zapnout a vypnout ho můžeš kdykoli.</span></span>
+      <input type="checkbox" id="master" ${S.settings.master ? 'checked' : ''}></div>
+    </div>
+    <div class="segs">${tabs.map(([id, i, t]) => `<button class="${shopTab === id ? 'on' : ''}" data-tab="${id}">${ic(i)} ${t}</button>`).join('')}</div>
+    ${shopTab === 'kiko' ? `<div class="center kikobig">${kiko()}</div>` : ''}
+    <div class="shop">${list}</div>`, 'shop');
+  $$('[data-tab]').forEach((b) => b.onclick = () => { shopTab = b.dataset.tab; renderShop(); });
+  $('#master').onchange = (e) => { S.settings.master = e.target.checked; save(); logEvent({ type: 'setting', master: e.target.checked ? 1 : 0 }); toast(e.target.checked ? 'Režim Mistr zapnutý – ×1,5 mincí!' : 'Režim Mistr vypnutý.'); renderShop(); };
+  $$('[data-use]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.use;
+    if (THEMES.find((x) => x.id === id)) S.theme = id; else S.ink = id;
+    save(); logEvent({ type: 'theme', theme: id }); renderShop();
+  });
+  $$('[data-wear]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.wear;
+    S.kiko = S.kiko.includes(id) ? S.kiko.filter((x) => x !== id) : [...S.kiko, id];
+    save(); renderShop();
+  });
   $$('[data-buy]').forEach((b) => b.onclick = () => {
-    const t = THEMES.find((x) => x.id === b.dataset.buy);
+    const t = SHOP_ITEMS().find((x) => x.id === b.dataset.buy);
     if (S.coins < t.price) return toast(`Ještě ti chybí ${t.price - S.coins} mincí. Pár lekcí a máš to!`);
-    S.coins -= t.price; S.owned.push(t.id); S.theme = t.id;
+    spend(t.price); S.owned.push(t.id);
+    if (THEMES.includes(t)) S.theme = t.id; else if (INKS.includes(t)) S.ink = t.id; else S.kiko = [...S.kiko, t.id];
     logEvent({ type: 'buy', theme: t.id, price: t.price });
     save(); confetti(); renderShop();
   });
@@ -1671,6 +2034,9 @@ function renderParent() {
     <div class="card">
       <h3>Přehled</h3>
       <div class="kv"><span>Aktuální lekce</span><b>${sm.currentUnit}. ${esc(sm.currentUnitTitle)} (${sm.currentUnitProgress} %)</b></div>
+      <div class="kv"><span>Pásek / pečetě mistra</span><b>${sm.belt || 'zatím žádný'} / ${sm.sealed} z ${UNITS.length}</b></div>
+      <div class="kv"><span>Nové věci dnes</span><b>${sm.newToday}${sm.energyLimit ? ` z ${sm.energyLimit}` : ''}</b></div>
+      <div class="kv"><span>Mince (vydělané / utracené)</span><b>${sm.earned} / ${sm.spent}${sm.master ? ' · Mistr' : ''}</b></div>
       <div class="kv"><span>Znaky (zavedené / pevně umí)</span><b>${sm.kanaIntroduced} / ${sm.kanaMastered} z ${sm.kanaTotal}</b></div>
       <div class="kv"><span>Slova / věty</span><b>${sm.wordsIntroduced} / ${sm.sentencesIntroduced}</b></div>
       <div class="kv"><span>Lekcí celkem / minut</span><b>${sm.lessons} / ${sm.minutes}</b></div>
@@ -1702,6 +2068,8 @@ function renderParent() {
     </div>
     <div class="card">
       <h3>Nastavení</h3>
+      <label class="kv"><span>Nových věcí za den<br><span class="small muted">Kikova energie. Opakování je vždy bez omezení.</span></span>
+        <select id="npd">${[[5, '5 (pomalu)'], [8, '8 (doporučeno)'], [12, '12 (rychle)'], [0, 'bez omezení']].map(([v, t]) => `<option value="${v}" ${+S.settings.newPerDay === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="kv"><span>Romaji pod znaky</span>
         <select id="romaji"><option value="auto">Jen u neznámých znaků</option><option value="always">Vždy</option></select></label>
       <label class="kv"><span>Zvuk</span><input type="checkbox" id="sound" ${S.settings.sound ? 'checked' : ''}></label>
@@ -1723,6 +2091,7 @@ function renderParent() {
     <button class="btn ghost wide" data-go="map">← Zpět</button>
   `, '');
   $('#romaji').value = S.settings.romaji;
+  $('#npd').onchange = (e) => { S.settings.newPerDay = +e.target.value; save(); logEvent({ type: 'setting', newPerDay: +e.target.value }); };
   $('#romaji').onchange = (e) => { S.settings.romaji = e.target.value; save(); logEvent({ type: 'setting', romaji: e.target.value }); };
   $('#sound').onchange = (e) => { S.settings.sound = e.target.checked; save(); };
   const vs = $('#voice');

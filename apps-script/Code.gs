@@ -136,7 +136,12 @@ function journalText(ev) {
     case 'open': return 'otevřel(a) appku';
     case 'session': return Math.round((ev.ms || 0) / 60000) + ' min v appce';
     case 'error': return 'chyba: ' + ev.msg;
-    case 'buy': return 'koupil(a) vzhled ' + ev.theme;
+    case 'buy': return 'koupil(a) ' + ev.theme + ' za ' + ev.price;
+    case 'exam': return 'zkouška ' + ev.belt + ': ' + ev.stars + ' hvězdy (' + ev.acc + ' %)';
+    case 'seal': return 'pečeť mistra: lekce ' + ev.unit;
+    case 'story': return 'příběh ' + ev.story + ': ' + ev.good + '/' + ev.total;
+    case 'hint_buy': return 'nápověda za ' + ev.cost + ' mincí';
+    case 'setting': return 'nastavení: ' + JSON.stringify(ev).replace(/"(id|ts|date|type)":"[^"]*",?/g, '');
     default: return ev.type;
   }
 }
@@ -153,7 +158,15 @@ function mergeState(old, inc) {
   });
   ['tips', 'cards', 'unitDone'].forEach(function (k) { m[k] = Object.assign({}, old[k] || {}, m[k] || {}); });
   m.bossDone = !!(m.bossDone || old.bossDone);
-  m.coins = Math.max(m.coins || 0, old.coins || 0);
+  // mince: účetní kniha (v1.4) – vydělané i utracené jen rostou, zůstatek = rozdíl
+  if (m.earned !== undefined || old.earned !== undefined) {
+    m.earned = Math.max(m.earned || 0, old.earned || 0);
+    m.spent = Math.max(m.spent || 0, old.spent || 0);
+    m.coins = m.earned - m.spent;
+  } else m.coins = Math.max(m.coins || 0, old.coins || 0);
+  ['sealed', 'stories'].forEach(function (k) { m[k] = Object.assign({}, old[k] || {}, m[k] || {}); });
+  m.exams = Object.assign({}, old.exams || {}, m.exams || {});
+  Object.keys(old.exams || {}).forEach(function (k) { if (((old.exams[k] || {}).stars || 0) > ((m.exams[k] || {}).stars || 0)) m.exams[k] = old.exams[k]; });
   m.xp = Math.max(m.xp || 0, old.xp || 0);
   const uni = function (a, b) { const s = {}; (a || []).concat(b || []).forEach(function (v) { s[v] = 1; }); return Object.keys(s); };
   m.days = uni(old.days, m.days).sort();

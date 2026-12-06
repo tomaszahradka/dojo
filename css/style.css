@@ -397,3 +397,79 @@ body[data-theme="fire"], .theme-prev[data-prev="fire"] .prev {
   .opt { min-height: 46px; padding: 8px; }
   .wordbig, .sentq { font-size: 28px; }
 }
+
+/* ===== v1.4: energie, pásky, pečetě, dvojčata, příběhy, obchod ===== */
+.energy { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; font-weight: 800; color: var(--muted); margin: 2px 2px 6px; }
+.energy .dots { display: flex; gap: 4px; }
+.energy .dots i { width: 12px; height: 12px; border-radius: 50%; background: #E9E1D0; border: 1.5px solid var(--line); }
+.energy .dots i.on { background: var(--gold); border-color: #C68A26; box-shadow: 0 0 6px rgba(226, 163, 59, .6); }
+.rkrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.beltchip { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
+.belt { display: inline-block; vertical-align: middle; }
+.stars { display: inline-flex; gap: 1px; vertical-align: -0.1em; }
+.stars .ic { color: #D9CFBC; }
+.stars .ic.on { color: var(--gold); fill: var(--gold); }
+.node.exam .nk { background: #F6E7C8; }
+.node.story .nk { background: #fff; }
+.node.exam { background: #E9E1D0; }
+.node.exam.open { background: var(--gold); }
+.node.exam.done { background: var(--gold); }
+.node.story .nk .ic { width: .9em; height: .9em; color: var(--red); }
+.node.story.done { background: var(--green); }
+.node.sealed { box-shadow: 0 0 0 4px var(--gold), 0 5px 0 rgba(31, 42, 68, .18); }
+.node .seal { position: absolute; right: -6px; bottom: -4px; width: 28px; height: 28px; border-radius: 50%; background: var(--red); color: #fff; display: grid; place-items: center; font-size: 15px; box-shadow: 0 2px 0 var(--red-d); }
+.twins-card { background: #EEF4FF; border-color: #7FA3DC; box-shadow: 0 3px 0 #4F74AF; }
+.twins { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0; }
+.twin { background: var(--paper); border: 2px solid var(--line); border-radius: 16px; padding: 10px; text-align: center; }
+.twin .bigk { font-size: 76px; }
+.twin .rom { font-size: 24px; }
+.twin p { margin: 6px 0 0; }
+.examres .belt { margin: 4px auto; display: block; }
+.examres .stars .ic { width: 34px; height: 34px; }
+.sealnote { background: #FFF6DE; border-color: var(--gold); }
+.story-screen .lbody { gap: 0; }
+.manga { display: flex; flex-direction: column; gap: 12px; padding-bottom: 8px; }
+.panel { display: flex; gap: 8px; align-items: flex-start; animation: up .25s ease-out; }
+.panel.rt { flex-direction: row-reverse; }
+.panel .who { display: flex; flex-direction: column; align-items: center; width: 64px; flex: none; }
+.panel .who .kiko { width: 58px; height: 54px; }
+.panel .who small { font-size: 11px; font-weight: 800; color: var(--muted); text-align: center; }
+.av2 { width: 50px; height: 50px; border-radius: 50%; display: grid; place-items: center; background: #fff; border: 3px solid var(--c); color: var(--c); font-size: 26px; }
+.bub { position: relative; flex: 1; background: #fff; border: 2.5px solid var(--ink); border-radius: 18px; padding: 10px 12px; font-size: 24px; box-shadow: 3px 3px 0 rgba(31, 42, 68, .15); }
+.panel.narr { flex-direction: column; align-items: stretch; }
+.panel.narr .cap { background: #FFF6DE; border: 2.5px solid var(--ink); border-radius: 6px; padding: 8px 12px; font-size: 22px; box-shadow: 3px 3px 0 rgba(31, 42, 68, .15); }
+.panel .say { width: 36px; height: 36px; font-size: 16px; margin: 0 0 0 4px; vertical-align: middle; }
+.tr { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; color: var(--muted); font-size: 12px; font-weight: 800; padding: 4px 0 0; }
+.panel.narr .tr { align-self: flex-start; }
+.trx { font-size: 15px; font-weight: 700; color: var(--ink); }
+.trx.hid { display: none; }
+body[data-theme="night"] .bub, body[data-theme="night"] .panel.narr .cap, body[data-theme="night"] .twin { color: #1F2A44; }
+.segs { display: flex; gap: 6px; margin: 10px 0; }
+.segs button { flex: 1; background: var(--paper); border: 2px solid var(--line); border-radius: 12px; padding: 8px 4px; font-weight: 800; font-size: 14px; }
+.segs button.on { border-color: var(--red); color: var(--red); background: #fff; }
+.master.on { border-color: var(--gold); background: #FFF6DE; }
+.master .kv { border: 0; }
+.master input { width: 26px; height: 26px; flex: none; }
+.inkprev { display: grid; place-items: center; background: #fff; }
+.inkprev i { width: 70%; height: 16px; border-radius: 99px 30px 99px 20px; background: var(--ink); transform: rotate(-8deg); }
+.kikoprev { display: grid; place-items: center; background: #FFF6EA; }
+.kikoprev .kiko { width: 70px; height: 66px; }
+.kikobig .kiko { width: 120px; height: 112px; animation: bob 3s ease-in-out infinite; }
+body[data-theme="autumn"], .theme-prev[data-prev="autumn"] .prev {
+  --bg: #FFF3E6; --line: #F1D2AE;
+  background-color: #FFF3E6;
+  background-image: radial-gradient(circle at 25% 30%, rgba(214, 82, 34, .35) 0 7px, transparent 8px), radial-gradient(circle at 70% 65%, rgba(232, 150, 40, .35) 0 6px, transparent 7px), radial-gradient(circle at 85% 20%, rgba(170, 50, 30, .25) 0 5px, transparent 6px);
+  background-size: 110px 110px, 90px 90px, 130px 130px;
+}
+body[data-theme="lantern"], .theme-prev[data-prev="lantern"] .prev {
+  --bg: #241B33; --paper: #2F2542; --ink: #F6EEDC; --muted: #B9AFC9; --line: #46395E;
+  background-color: #241B33;
+  background-image: radial-gradient(ellipse at 20% 18%, rgba(255, 140, 60, .55) 0 10px, rgba(255, 140, 60, .15) 11px 24px, transparent 25px), radial-gradient(ellipse at 75% 30%, rgba(255, 90, 60, .5) 0 9px, rgba(255, 90, 60, .12) 10px 22px, transparent 23px);
+  background-size: 160px 200px, 130px 170px;
+}
+body[data-theme="lantern"] .opt, body[data-theme="lantern"] .tile, body[data-theme="lantern"] .mt, body[data-theme="lantern"] .kc,
+body[data-theme="lantern"] .kchip, body[data-theme="lantern"] .say, body[data-theme="lantern"] .wsw, body[data-theme="lantern"] .tpl,
+body[data-theme="lantern"] .padwrap, body[data-theme="lantern"] textarea, body[data-theme="lantern"] .guessk, body[data-theme="lantern"] .moods button,
+body[data-theme="lantern"] .learned span, body[data-theme="lantern"] .bub, body[data-theme="lantern"] .twin, body[data-theme="lantern"] .panel.narr .cap { background: #fff; color: #1F2A44; }
+body[data-theme="lantern"] .fb, body[data-theme="lantern"] .mnemo, body[data-theme="lantern"] .hint, body[data-theme="lantern"] .review-card { color: #1F2A44; }
+body[data-theme="lantern"] .node .nk { color: #1F2A44; }
