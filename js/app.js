@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.4.2';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -77,6 +77,8 @@ function freshState() {
     unitDone: {}, bossDone: false, lastSync: 0, syncError: '', workshop: [], name: 'Lumír',
     // v1.4: mince jako účetní kniha (vydělané / utracené) – sloučení dvou zařízení pak nevrací nákupy
     earned: 0, spent: 0, sealed: {}, exams: {}, stories: {}, conf: {}, ink: 'ink_tush', kiko: [],
+    // v1.4.2: gen = číslo „začátku znovu“ (vyšší gen při slučování vyhrává celý), odznaky, denní truhla
+    gen: 0, badges: {}, chest: '',
   };
 }
 const SHOP_ITEMS = () => [...THEMES, ...INKS, ...KIKO_ITEMS];
@@ -90,6 +92,7 @@ function migrate(s) {
   if (s.settings.newPerDay === undefined) s.settings.newPerDay = 8;
   if (s.settings.master === undefined) s.settings.master = false;
   if (legacyCoins) { s.spent = priceSum(s.owned); s.earned = (s.coins || 0) + s.spent; }
+  if (s.earned < s.spent) s.earned = s.spent; // mince nikdy pod nulou (nákup z jiného zařízení)
   s.coins = s.earned - s.spent;
   s.v = 1;
   return s;
@@ -107,6 +110,9 @@ function save() { if (!P) return; try { localStorage.setItem(`${LS_STATE}.${P.id
 function mergeStates(local, remote) {
   const m = migrate(JSON.parse(JSON.stringify(local)));
   const b = migrate(JSON.parse(JSON.stringify(remote)));
+  // po „začít znovu“ vyhrává novější začátek celý – staré pokroky se už nepřimíchají
+  if ((b.gen || 0) > (m.gen || 0)) { b.device = m.device; return b; }
+  if ((m.gen || 0) > (b.gen || 0)) return m;
   for (const [id, x] of Object.entries(b.items)) { const y = m.items[id]; if (!y || (x.n || 0) > (y.n || 0)) m.items[id] = x; }
   m.tips = { ...b.tips, ...m.tips };
   m.cards = { ...b.cards, ...m.cards };
@@ -116,7 +122,10 @@ function mergeStates(local, remote) {
   const bLegacy = remote.earned === undefined && Object.keys(local.items || {}).length > 0;
   m.earned = Math.max(m.earned, bLegacy ? 0 : b.earned);
   m.spent = Math.max(m.spent, b.spent, priceSum([...new Set([...b.owned, ...m.owned])]));
+  if (m.earned < m.spent) m.earned = m.spent;
   m.coins = m.earned - m.spent; m.xp = Math.max(m.xp, b.xp);
+  m.badges = { ...b.badges, ...m.badges };
+  if ((b.chest || '') > (m.chest || '')) m.chest = b.chest;
   m.sealed = { ...b.sealed, ...m.sealed };
   m.stories = { ...b.stories, ...m.stories };
   for (const [k, v] of Object.entries(b.exams)) if (!m.exams[k] || (v.stars || 0) > (m.exams[k].stars || 0)) m.exams[k] = v;
@@ -434,6 +443,10 @@ const KIKO_PARTS = {
   k_band: { svg: '<path d="M15 47 C40 40 80 40 105 47 L104 54 C80 48 40 48 16 54 Z" fill="#D9412B"/><path d="M104 49 L117 43 L115 53 Z M104 51 L116 60 L108 61 Z" fill="#B8331F"/><circle cx="60" cy="47" r="3.6" fill="#fff"/>' },
   k_shades: { svg: '<rect x="30" y="59" width="23" height="13" rx="5" fill="#1F2A44"/><rect x="67" y="59" width="23" height="13" rx="5" fill="#1F2A44"/><path d="M53 64 L67 64" stroke="#1F2A44" stroke-width="3"/><path d="M34 62 L40 62" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".6"/>' },
   k_mask: { svg: '<g transform="translate(18 50) rotate(-18)"><path d="M-7 -11 L-4 -20 L-1 -11 Z M1 -11 L4 -20 L7 -11 Z" fill="#FFF6EA"/><ellipse rx="10.5" ry="12.5" fill="#D9412B"/><path d="M-6 -3 L-2 -1 M6 -3 L2 -1" stroke="#2A2320" stroke-width="2" stroke-linecap="round"/><path d="M-5 5 Q0 9 5 5" stroke="#2A2320" stroke-width="2" fill="none"/></g>' },
+  k_cape: { back: true, svg: '<path d="M22 86 C8 96 4 108 6 112 L114 112 C116 108 112 96 98 86 Z" fill="#6B3FA0"/><path d="M22 86 C30 96 32 106 30 112 M98 86 C90 96 88 106 90 112" stroke="#4E2C78" stroke-width="2" fill="none"/>' },
+  k_katana: { back: true, svg: '<path d="M26 104 L6 30" stroke="#2A2320" stroke-width="6" stroke-linecap="round"/><path d="M8 37 L10 44" stroke="#C9962B" stroke-width="6"/><path d="M22 94 L32 91" stroke="#C9962B" stroke-width="4" stroke-linecap="round"/><path d="M28 111 L25 100" stroke="#7A3E9D" stroke-width="5" stroke-linecap="round"/>' },
+  k_fan: { svg: '<g transform="translate(18 100) rotate(-25)"><path d="M0 0 L-15 -17 A22 22 0 0 1 15 -17 Z" fill="#F2C94C" stroke="#C9962B" stroke-width="1.2" stroke-linejoin="round"/><path d="M0 0 L-8 -20 M0 0 L0 -22 M0 0 L8 -20" stroke="#C9962B" stroke-width="1"/><circle cy="-14" r="3.5" fill="#D9412B"/><circle r="2" fill="#5A3A2E"/></g>' },
+  k_lantern: { svg: '<g transform="translate(104 84)"><path d="M0 -20 L0 -11" stroke="#5A3A2E" stroke-width="2"/><rect x="-5" y="-12" width="10" height="3" rx="1" fill="#2A2320"/><ellipse cy="1" rx="9.5" ry="11" fill="#D9412B"/><ellipse cy="1" rx="4.5" ry="8" fill="#F2CF5B" opacity=".55"/><path d="M-9 -4 L9 -4 M-9.5 1 L9.5 1 M-9 6 L9 6" stroke="#B8331F" stroke-width="1"/><rect x="-5" y="10" width="10" height="3" rx="1" fill="#2A2320"/></g>' },
   k_crown: { svg: '<path d="M43 31 L47 15 L54 25 L60 10 L66 25 L73 15 L77 31 Z" fill="#F2C94C" stroke="#C9962B" stroke-width="1.5" stroke-linejoin="round"/><circle cx="60" cy="22" r="2.4" fill="#D9412B"/>' },
 };
 function kiko(items) {
@@ -986,11 +999,13 @@ function openStory(st) {
       if (first) { S.stories[st.id] = today(); bonus = earn(25); }
       if (!S.days.includes(today())) S.days.push(today());
       logEvent({ type: 'story', story: st.id, good, total: st.q.length });
+      const nb = checkBadges();
       save(); sync();
       if (first) confetti();
       root.innerHTML = `<div class="result">${kiko()}<h1>Příběh přečten! ${ic('book-open')}</h1>
         <div class="resstats"><div><b>${good}/${st.q.length}</b><span>otázek</span></div>${bonus ? `<div><b>+${bonus}</b><span>${ic('coins')} mincí</span></div>` : ''}</div>
-        <p class="muted">Všechny věty z příběhu už umíš přečíst. すごい!</p>
+        ${badgesHtml(nb)}
+        <p class="muted">Všechny věty z příběhu už umíš přečíst. すごい (sugoi = paráda)!</p>
         <button class="btn primary wide" data-home>Zpět na cestu</button></div>`;
       $('[data-home]').onclick = () => go('map');
     };
@@ -1506,6 +1521,51 @@ function awardCard(id) {
   return CARD_BY_ID[id];
 }
 
+// ---------- odznaky a denní truhla ----------
+function badgeValue(b) {
+  const strong = (pre) => Object.entries(S.items).filter(([id, x]) => id.startsWith(pre) && x.s >= 3).length;
+  switch (b.t) {
+    case 'lessons': return S.stats.lessons;
+    case 'streak': return Math.max(streak(), S.stats.bestStreak || 0);
+    case 'correct': return S.stats.correct;
+    case 'perfect': return S.stats.perfect;
+    case 'traces': return S.stats.traces;
+    case 'kana': return strong('k:');
+    case 'words': return strong('w:');
+    case 'stories': return Object.keys(S.stories).length;
+    case 'belts': return Object.keys(S.exams).length;
+    case 'stars3': return Object.values(S.exams).filter((x) => x.stars >= 3).length;
+    case 'seals': return Object.keys(S.sealed).length;
+    case 'workshop': return S.workshop.length;
+    case 'days': return S.days.length;
+    default: return 0;
+  }
+}
+// zkontroluje všechny odznaky, nové připíše a vrátí je (s mincemi)
+function checkBadges() {
+  S.stats.bestStreak = Math.max(S.stats.bestStreak || 0, streak());
+  const got = [];
+  for (const b of BADGES) {
+    if (S.badges[b.id] || badgeValue(b) < b.n) continue;
+    S.badges[b.id] = today();
+    earn(b.coins);
+    logEvent({ type: 'badge', badge: b.id, coins: b.coins });
+    got.push(b);
+  }
+  return got;
+}
+function badgesHtml(list) {
+  return list.map((b) => `<div class="card center badgenote">${ic(b.ic)} <b>Nový odznak: ${esc(b.cz)}</b> – ${esc(b.how)} <b>+${b.coins}</b> ${ic('coins')}</div>`).join('');
+}
+// první dokončená lekce dne otevře truhlu s náhodnou odměnou (nikdy se nic nebere)
+function openChest() {
+  if (S.chest === today()) return 0;
+  S.chest = today();
+  const r = Math.random();
+  const n = r < 0.6 ? 10 + Math.floor(Math.random() * 11) : r < 0.92 ? 25 + Math.floor(Math.random() * 11) : 60;
+  return earn(n);
+}
+
 function finishLesson() {
   const graded = L.correct + L.wrong;
   const perfect = L.wrong === 0 && graded >= 4;
@@ -1552,6 +1612,8 @@ function finishLesson() {
   const st = streak();
   const milestones = [['bento', st >= 3], ['chouchin', st >= 7], ['ninja', S.stats.lessons >= 10], ['kendo', S.stats.correct >= 300], ['tsuki', S.stats.perfect >= 5], ['fuji', S.days.length >= 14]];
   for (const [id, cond] of milestones) if (cond) { const c = awardCard(id); if (c) newCards.push(c); }
+  const chest = openChest();
+  const newBadges = checkBadges();
   logLesson(true);
   const learned = L.newIds.map((id) => itemLabel(id));
   const lessonId = L.id;
@@ -1559,7 +1621,7 @@ function finishLesson() {
   save();
   sync();
   L = null;
-  if (newCards.length || perfect || sealedNow.length || (examResult && examResult.stars > examResult.prev)) confetti();
+  if (newCards.length || perfect || sealedNow.length || newBadges.length || chest || (examResult && examResult.stars > examResult.prev)) confetti();
   root.innerHTML = `
   <div class="result">
     ${kiko()}
@@ -1568,6 +1630,8 @@ function finishLesson() {
       <p class="small">${examResult.stars === 3 ? 'Plný počet hvězd! Mistrovský výkon.' : examResult.stars > examResult.prev ? 'Další hvězdu můžeš získat opakováním zkoušky – kdykoli.' : `Tvůj rekord zůstává: ${examResult.prev} ${examResult.prev === 1 ? 'hvězda' : 'hvězdy'}. Zkus to jindy znovu!`}</p>
       ${examResult.bonus ? `<p><b>+${examResult.bonus}</b> ${ic('coins')} za hvězdy</p>` : ''}
       ${examResult.first && examResult.b.story ? `<p class="small">${ic('book-open')} Na cestě se ti odemkl nový příběh!</p>` : ''}</div>` : ''}
+    ${chest ? `<div class="card center chestnote">${ic('gift')} <b>Denní truhla:</b> první lekce dneška! <b>+${chest}</b> ${ic('coins')}${chest >= 60 ? ' – vzácná zlatá truhla!' : ''}</div>` : ''}
+    ${badgesHtml(newBadges)}
     ${sealedNow.map((u) => `<div class="card center sealnote">${ic('stamp')} <b>Pečeť mistra:</b> lekce ${u.n}. ${esc(u.title)} – všechno ti drží i po dnech! <b>+40</b> ${ic('coins')}</div>`).join('')}
     <div class="resstats">
       <div><b>${acc} %</b><span>správně</span></div>
@@ -1942,13 +2006,28 @@ function cardHow(c) {
   if (c.id === WORLD.boss) return 'projdi Bránou draka';
   return '';
 }
+let cardsTab = 'cards';
 function renderCards() {
   const n = Object.keys(S.cards).length;
-  root.innerHTML = shell(`
-    <p class="muted small">Máš ${n} z ${CARDS.length} karet. Klepni na kartu.</p>
+  const nb = Object.keys(S.badges).length;
+  const tabs = `<div class="segs"><button class="${cardsTab === 'cards' ? 'on' : ''}" data-ctab="cards">${ic('layers')} Karty ${n}/${CARDS.length}</button><button class="${cardsTab === 'badges' ? 'on' : ''}" data-ctab="badges">${ic('award')} Odznaky ${nb}/${BADGES.length}</button></div>`;
+  if (cardsTab === 'badges') {
+    root.innerHTML = shell(`${tabs}
+      <p class="muted small">Za každý odznak dostaneš mince. Nikdy o něj nepřijdeš.</p>
+      <div class="badges">${BADGES.map((b) => {
+        const has = S.badges[b.id], v = Math.min(b.n, badgeValue(b));
+        return `<div class="badge ${has ? 'on' : ''}"><span class="bi">${ic(b.ic)}</span><b>${esc(b.cz)}</b><span class="small muted">${esc(b.how)}</span>
+          ${has ? `<span class="small">Získáno ${has}</span>` : `<span class="bbar"><i style="width:${Math.round(v / b.n * 100)}%"></i></span><span class="small muted">${v} / ${b.n} · ${ic('coins')} ${b.coins}</span>`}</div>`;
+      }).join('')}</div>`, 'cards');
+    $$('[data-ctab]').forEach((b) => b.onclick = () => { cardsTab = b.dataset.ctab; renderCards(); });
+    return;
+  }
+  root.innerHTML = shell(`${tabs}
+    <p class="muted small">Klepni na kartu.</p>
     <div class="cards">${CARDS.map((c) => S.cards[c.id]
       ? `<button class="ccard" data-c="${c.id}"><span class="ck">${c.k}</span><span class="cn">${esc(c.cz)}</span></button>`
       : `<button class="ccard locked" data-c="${c.id}"><span class="ck">？</span><span class="cn">${esc(cardHow(c))}</span></button>`).join('')}</div>`, 'cards');
+  $$('[data-ctab]').forEach((b) => b.onclick = () => { cardsTab = b.dataset.ctab; renderCards(); });
   $$('[data-c]').forEach((b) => b.onclick = () => {
     const c = CARD_BY_ID[b.dataset.c];
     if (!S.cards[c.id]) return toast(`Tuhle kartu získáš: ${cardHow(c)}.`);
@@ -2083,6 +2162,11 @@ function renderParent() {
         <b>Android:</b> Nastavení → Systém → Jazyky → Převod textu na řeč → Google → Instalovat hlasová data → japonština.</p>
     </div>
     <div class="card">
+      <h3>Začít znovu</h3>
+      <p class="small muted">Smaže pokrok profilu <b>${esc(P ? P.name : '')}</b> v tomto zařízení i v tabulce (znaky, mince, karty, nákupy). Nastavení zůstane. Záznamy lekcí v tabulce zůstanou kvůli historii. Nejde vrátit – předtím si můžeš stáhnout zálohu.</p>
+      <button class="btn wide ghost danger" data-reset>${ic('rotate-ccw')} Vynulovat pokrok profilu ${esc(P ? P.name : '')}</button>
+    </div>
+    <div class="card">
       <h3>Záloha</h3>
       <button class="btn wide" data-export>${ic('save')} Stáhnout zálohu (soubor)</button>
       <label class="btn wide ghost filebtn">${ic('folder-open')} Nahrát zálohu<input type="file" id="importf" accept=".json" hidden></label>
@@ -2120,6 +2204,21 @@ function renderParent() {
     toast(res === 'ok' ? 'PIN uložen' : 'PIN uložen v tomto zařízení'); renderParent();
   });
   $('[data-sync]').onclick = async () => { toast('Odesílám…'); const ok = await sync(true); toast(ok ? 'Odesláno' : 'Nepovedlo se – zkus to později.'); renderParent(); };
+  $('[data-reset]').onclick = async () => {
+    if (canSync() && serverV() < 3) return toast('Nejdřív aktualizuj skript v Google tabulce (verze 3), jinak by se pokrok z tabulky vrátil.');
+    const name = P.name;
+    const typed = prompt(`Opravdu smazat celý pokrok profilu ${name}? Pro potvrzení napiš jméno profilu:`, '');
+    if (typed === null) return;
+    if (typed.trim().toLowerCase() !== name.toLowerCase()) return toast('Jméno nesouhlasí – nic jsem nesmazal.');
+    const old = S;
+    S = freshState();
+    S.gen = (old.gen || 0) + 1; S.device = old.device; S.settings = old.settings; S.name = old.name;
+    logEvent({ type: 'reset', gen: S.gen });
+    save(); applyTheme();
+    const ok = await sync(true);
+    toast(ok ? 'Pokrok vynulován – začínáme znovu!' : 'Vynulováno v zařízení. Do tabulky se to pošle při příští synchronizaci.');
+    renderParent();
+  };
   $('[data-restore]').onclick = async () => {
     try {
       const r = await fetchRemoteState();

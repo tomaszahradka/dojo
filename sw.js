@@ -1,7 +1,7 @@
 // Service worker – appka funguje i offline. Nejdřív síť (aby se nové verze
 // projevily hned), při výpadku z mezipaměti. Při vydání zvyš CACHE.
-const CACHE = 'dojo-v11';
-const CORE = ['./', 'index.html', 'css/style.css?v=11', 'js/config.js?v=11', 'js/data.js?v=11', 'js/audio.js?v=11', 'js/app.js?v=11', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const CACHE = 'dojo-v12';
+const CORE = ['./', 'index.html', 'css/style.css?v=12', 'js/config.js?v=12', 'js/data.js?v=12', 'js/audio.js?v=12', 'js/app.js?v=12', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));

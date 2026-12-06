@@ -14,7 +14,7 @@
  * Poslední sloupec „Profil“ říká, čí řádek to je. Prázdný = lumir (data z doby před profily).
  */
 const TOKEN = 'SEM_VLOZ_TOKEN';
-const SERVER_VERSION = 2;
+const SERVER_VERSION = 3; // 3 = umí „začít znovu“ (gen) a mince nikdy pod nulou
 const LEGACY = 'lumir';
 
 const SHEETS = {
@@ -140,6 +140,8 @@ function journalText(ev) {
     case 'exam': return 'zkouška ' + ev.belt + ': ' + ev.stars + ' hvězdy (' + ev.acc + ' %)';
     case 'seal': return 'pečeť mistra: lekce ' + ev.unit;
     case 'story': return 'příběh ' + ev.story + ': ' + ev.good + '/' + ev.total;
+    case 'badge': return 'odznak: ' + ev.badge + ' (+' + ev.coins + ')';
+    case 'reset': return 'ZAČÁTEK ZNOVU – pokrok vynulován (gen ' + ev.gen + ')';
     case 'hint_buy': return 'nápověda za ' + ev.cost + ' mincí';
     case 'setting': return 'nastavení: ' + JSON.stringify(ev).replace(/"(id|ts|date|type)":"[^"]*",?/g, '');
     default: return ev.type;
@@ -151,6 +153,9 @@ function journalText(ev) {
 function mergeState(old, inc) {
   if (!old || !old.items) return inc;
   if (!inc || !inc.items) return old;
+  // po „začít znovu“ vyhrává novější začátek celý
+  if ((inc.gen || 0) > (old.gen || 0)) return inc;
+  if ((old.gen || 0) > (inc.gen || 0)) return old;
   const m = JSON.parse(JSON.stringify(inc));
   Object.keys(old.items).forEach(function (id) {
     const x = old.items[id], y = m.items[id];
@@ -162,8 +167,11 @@ function mergeState(old, inc) {
   if (m.earned !== undefined || old.earned !== undefined) {
     m.earned = Math.max(m.earned || 0, old.earned || 0);
     m.spent = Math.max(m.spent || 0, old.spent || 0);
+    if (m.earned < m.spent) m.earned = m.spent;
     m.coins = m.earned - m.spent;
   } else m.coins = Math.max(m.coins || 0, old.coins || 0);
+  m.badges = Object.assign({}, old.badges || {}, m.badges || {});
+  if ((old.chest || '') > (m.chest || '')) m.chest = old.chest;
   ['sealed', 'stories'].forEach(function (k) { m[k] = Object.assign({}, old[k] || {}, m[k] || {}); });
   m.exams = Object.assign({}, old.exams || {}, m.exams || {});
   Object.keys(old.exams || {}).forEach(function (k) { if (((old.exams[k] || {}).stars || 0) > ((m.exams[k] || {}).stars || 0)) m.exams[k] = old.exams[k]; });

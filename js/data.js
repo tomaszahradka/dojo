@@ -336,6 +336,9 @@ const INKS = [
   { id: 'ink_bolt', cz: 'Blesk', grad: ['#2F6FD6', '#5EC8F2'], price: 450 },
   { id: 'ink_fire', cz: 'Oheň', grad: ['#F2A93B', '#D9412B'], price: 600 },
   { id: 'ink_gold', cz: 'Zlato', grad: ['#A97A12', '#F2CF5B'], price: 1000 },
+  { id: 'ink_plum', cz: 'Švestka', c: '#7A3E9D', price: 300 },
+  { id: 'ink_night', cz: 'Noční nebe', grad: ['#1F2A44', '#7A3E9D'], price: 800 },
+  { id: 'ink_rainbow', cz: 'Duha', grad: ['#E0638E', '#2F6FD6'], price: 1400 },
 ];
 
 // Doplňky pro lišku Kiko (dají se nosit i několik najednou)
@@ -346,6 +349,34 @@ const KIKO_ITEMS = [
   { id: 'k_bokken', cz: 'Dřevěný meč bokken', price: 700 },
   { id: 'k_mask', cz: 'Maska oni', price: 900 },
   { id: 'k_crown', cz: 'Zlatá koruna', price: 1600 },
+  { id: 'k_fan', cz: 'Vějíř', price: 600 },
+  { id: 'k_lantern', cz: 'Lampion', price: 800 },
+  { id: 'k_cape', cz: 'Plášť poutníka', price: 1100 },
+  { id: 'k_katana', cz: 'Meč v pochvě', price: 2000 },
+];
+
+// Odznaky – za každý jednou mince. t = co se počítá, n = kolik je potřeba.
+const BADGES = [
+  { id: 'b_first', t: 'lessons', n: 1, cz: 'První krok', how: 'Dokonči první lekci.', ic: 'footprints', coins: 10 },
+  { id: 'b_lessons25', t: 'lessons', n: 25, cz: 'Pilný žák', how: 'Dokonči 25 lekcí.', ic: 'notebook-pen', coins: 60 },
+  { id: 'b_lessons100', t: 'lessons', n: 100, cz: 'Neúnavný', how: 'Dokonči 100 lekcí.', ic: 'mountain', coins: 200 },
+  { id: 'b_streak3', t: 'streak', n: 3, cz: 'Tři dny v řadě', how: 'Trénuj 3 dny za sebou.', ic: 'flame', coins: 20 },
+  { id: 'b_streak7', t: 'streak', n: 7, cz: 'Celý týden', how: 'Trénuj 7 dní za sebou.', ic: 'flame-kindling', coins: 60 },
+  { id: 'b_streak30', t: 'streak', n: 30, cz: 'Měsíc ohně', how: 'Trénuj 30 dní za sebou.', ic: 'sun', coins: 300 },
+  { id: 'b_days30', t: 'days', n: 30, cz: 'Třicet tréninků', how: 'Trénuj 30 různých dní (nemusí být za sebou).', ic: 'calendar-check', coins: 100 },
+  { id: 'b_correct100', t: 'correct', n: 100, cz: 'Sto zásahů', how: 'Odpověz správně 100krát.', ic: 'target', coins: 30 },
+  { id: 'b_correct1000', t: 'correct', n: 1000, cz: 'Tisíc zásahů', how: 'Odpověz správně 1000krát.', ic: 'crosshair', coins: 200 },
+  { id: 'b_perfect3', t: 'perfect', n: 3, cz: 'Čistý meč', how: 'Dokonči 3 lekce bez jediné chyby.', ic: 'sparkles', coins: 40 },
+  { id: 'b_traces30', t: 'traces', n: 30, cz: 'Klidná ruka', how: 'Obtáhni 30 znaků.', ic: 'brush', coins: 40 },
+  { id: 'b_kana20', t: 'kana', n: 20, cz: 'Dvacet znaků', how: 'Pevně umíš 20 znaků hiragany.', ic: 'languages', coins: 60 },
+  { id: 'b_kana46', t: 'kana', n: 46, cz: 'Pán hiragany', how: 'Pevně umíš 46 znaků hiragany.', ic: 'crown', coins: 400 },
+  { id: 'b_words30', t: 'words', n: 30, cz: 'Třicet slov', how: 'Pevně umíš 30 slov.', ic: 'book-a', coins: 80 },
+  { id: 'b_story1', t: 'stories', n: 1, cz: 'Čtenář', how: 'Přečti první příběh.', ic: 'book-open', coins: 20 },
+  { id: 'b_story5', t: 'stories', n: 5, cz: 'Knihomol', how: 'Přečti všech 5 příběhů.', ic: 'library', coins: 150 },
+  { id: 'b_belt1', t: 'belts', n: 1, cz: 'První pásek', how: 'Slož první zkoušku na pásek.', ic: 'award', coins: 30 },
+  { id: 'b_stars3', t: 'stars3', n: 3, cz: 'Hvězdný bojovník', how: 'Získej 3 hvězdy u tří zkoušek.', ic: 'star', coins: 120 },
+  { id: 'b_seals3', t: 'seals', n: 3, cz: 'Strážce pečetí', how: 'Získej 3 pečetě mistra.', ic: 'stamp', coins: 60 },
+  { id: 'b_workshop5', t: 'workshop', n: 5, cz: 'Spisovatel', how: 'Slož 5 vlastních vět v Dílně.', ic: 'pen-line', coins: 40 },
 ];
 
 // Zkoušky pásků – po lekci n. Nedá se propadnout: hvězdy 1–3, opakovat jde kdykoli.
