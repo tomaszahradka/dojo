@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.2.2';
+const APP_VERSION = '1.3.0';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -213,9 +213,57 @@ function initVoices() {
   }
 }
 if ('speechSynthesis' in window) { initVoices(); speechSynthesis.onvoiceschanged = initVoices; }
-const canSpeak = () => !!JA_VOICE && S.settings.sound;
+// Nahrávky (VOICEVOX) mají přednost před hlasem telefonu. Generuje tools/make-audio.mjs.
+const AUDIO_SET = new Set(typeof AUDIO_KEYS !== 'undefined' ? AUDIO_KEYS : []);
+const REC = '__rec';
+function audioKey(t) { // stejná funkce je v tools/make-audio.mjs
+  let h = 0x811c9dc5;
+  for (const ch of String(t).replace(/[\s\u3000]/g, '')) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}
+const LS_VMODE = 'dojo.vmode'; // 'tts' = hlas telefonu, jinak nahrávky
+const useRec = () => AUDIO_SET.size > 0 && localStorage.getItem(LS_VMODE) !== 'tts';
+const hasClip = (t) => useRec() && AUDIO_SET.has(audioKey(t));
+let AC = null, curSrc = null;
+const AUD_BUF = new Map();
+function ac() {
+  if (!AC) {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* hraje i při tichém režimu iPhonu */ }
+    AC = new C();
+  }
+  return AC;
+}
+// iOS pustí zvuk až po dotyku – při prvním dotyku zvuk „odemkneme“.
+document.addEventListener('pointerdown', () => { const c = ac(); if (c && c.state === 'suspended') c.resume(); }, { capture: true });
+function loadClip(k) {
+  if (AUD_BUF.has(k)) return AUD_BUF.get(k);
+  const p = fetch(`audio/${k}.m4a`).then((r) => { if (!r.ok) throw new Error('audio ' + r.status); return r.arrayBuffer(); })
+    .then((b) => new Promise((res, rej) => ac().decodeAudioData(b, res, rej)));
+  AUD_BUF.set(k, p);
+  p.catch(() => AUD_BUF.delete(k));
+  return p;
+}
+function playClip(t) {
+  const k = audioKey(t);
+  if (!useRec() || !AUDIO_SET.has(k) || !ac()) return false;
+  try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* nic */ }
+  if (AC.state === 'suspended') AC.resume();
+  loadClip(k).then((buf) => {
+    try { if (curSrc) curSrc.stop(); } catch (e) { /* už dohrálo */ }
+    const src = AC.createBufferSource(); src.buffer = buf; src.connect(AC.destination); src.start(); curSrc = src;
+  }).catch(() => ttsSpeak(t));
+  return true;
+}
+const canSpeak = () => S.settings.sound && (useRec() || !!JA_VOICE);
 function speak(t) {
-  if (!canSpeak()) return;
+  if (!S.settings.sound) return;
+  if (playClip(t)) return;
+  ttsSpeak(t);
+}
+function ttsSpeak(t) {
+  if (!JA_VOICE || !S.settings.sound) return;
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(t);
@@ -235,12 +283,11 @@ function ic(name, cls = '', style = '') {
 }
 // ikona slova: 'nazev' nebo 'nazev:#barva' (barva = vyplněná, např. pro barvy)
 const wi = (w) => { const [n, col] = (w.e || '').split(':'); return ic(n, 'wic', col ? `color:${col};fill:${col}` : ''); };
-const speakBtn = (t, big) => (JA_VOICE ? `<button class="say ${big ? 'big' : ''}" data-say="${esc(t)}" aria-label="Přehrát">${ic('volume-2')}</button>` : '');
-let AC = null;
+const speakBtn = (t, big) => (hasClip(t) || JA_VOICE ? `<button class="say ${big ? 'big' : ''}" data-say="${esc(t)}" aria-label="Přehrát">${ic('volume-2')}</button>` : '');
 function beep(ok) {
   if (!S.settings.sound) return;
   try {
-    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    if (!ac()) return;
     const notes = ok ? [660, 880] : [330, 262];
     notes.forEach((f, i) => {
       const o = AC.createOscillator(), g = AC.createGain();
@@ -1115,8 +1162,8 @@ const EX = {
       tries++;
       S.stats.traces++;
       logEvent({ type: 'trace', kana: k, score: sc.score, pass: sc.pass ? 1 : 0, lesson: L.id });
-      if (sc.pass || tries >= 2) answer(ex, sc.pass, { explain: `Shoda ${sc.score} %. ${kanaExplain(k)}` });
-      else { toast(`Shoda ${sc.score} % – zkus to ještě jednou, pomaleji.`); pad.clear(); }
+      if (sc.pass || tries >= 3) answer(ex, sc.pass, { explain: `${sc.pass ? `Shoda ${sc.score} %.` : traceHint(sc, k)} ${kanaExplain(k)}` });
+      else { toast(`${traceHint(sc, k)} Zkus to ještě jednou.`); pad.clear(); }
     };
   },
 };
@@ -1244,6 +1291,42 @@ function drawStrokes(ctx, strokes, size, width, color = '#000') {
   }
   ctx.restore();
 }
+// Štětec: rychlý tah = tenčí čára, pomalý = sytější. Začátek nasazení, konec se vytáhne do špičky.
+function brushWidths(st, size) {
+  const base = size * 0.075, n = st.length, out = [];
+  let w = base * 0.6;
+  for (let i = 0; i < n; i++) {
+    if (i) {
+      const a = st[i - 1], b = st[i];
+      const d = Math.hypot((b[0] - a[0]) * size, (b[1] - a[1]) * size);
+      const dt = Math.max(4, (b[2] || 0) - (a[2] || 0));
+      const v = d / dt; // px za ms
+      let target = base * Math.max(0.38, Math.min(1.2, 1.25 - v * 0.45));
+      if (b[3]) target *= 0.6 + b[3] * 0.8; // tlak pera (Apple Pencil), u prstu nic
+      w += (target - w) * 0.3;
+    }
+    out.push(w);
+  }
+  if (st.done && n > 3) { // vytažení do špičky
+    const tail = Math.min(6, n - 1);
+    for (let j = 0; j < tail; j++) out[n - 1 - j] *= 0.3 + 0.7 * (j / tail);
+  }
+  return out;
+}
+function drawBrush(ctx, strokes, size, color) {
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = color; ctx.fillStyle = color;
+  for (const st of strokes) {
+    const w = brushWidths(st, size);
+    if (st.length === 1) { ctx.beginPath(); ctx.arc(st[0][0] * size, st[0][1] * size, w[0] / 2, 0, Math.PI * 2); ctx.fill(); continue; }
+    for (let i = 1; i < st.length; i++) {
+      const a = st[i - 1], b = st[i];
+      ctx.beginPath(); ctx.lineWidth = (w[i - 1] + w[i]) / 2;
+      ctx.moveTo(a[0] * size, a[1] * size); ctx.lineTo(b[0] * size, b[1] * size); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
 function makePad(wrap, guideChar) {
   const guide = $('.guide', wrap), ink = $('.ink', wrap);
   const dpr = window.devicePixelRatio || 1;
@@ -1262,15 +1345,21 @@ function makePad(wrap, guideChar) {
   drawGuide();
   const pad = { strokes: [], clear() { pad.strokes = []; k.clearRect(0, 0, size, size); } };
   let cur = null;
-  const pos = (e) => { const r = ink.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
-  ink.onpointerdown = (e) => { ink.setPointerCapture(e.pointerId); cur = [pos(e)]; pad.strokes.push(cur); };
+  const pos = (e) => {
+    const r = ink.getBoundingClientRect();
+    const p = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, e.timeStamp || performance.now()];
+    if (e.pointerType === 'pen' && e.pressure > 0) p.push(e.pressure);
+    return p;
+  };
+  const redraw = () => { k.clearRect(0, 0, size, size); drawBrush(k, pad.strokes, size, '#1F2A44'); };
+  ink.onpointerdown = (e) => { ink.setPointerCapture(e.pointerId); cur = [pos(e)]; pad.strokes.push(cur); redraw(); };
   ink.onpointermove = (e) => {
     if (!cur) return;
-    cur.push(pos(e));
-    k.clearRect(0, 0, size, size);
-    drawStrokes(k, pad.strokes, size, size * 0.05, '#1F2A44');
+    const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+    (evs.length ? evs : [e]).forEach((x) => cur.push(pos(x)));
+    redraw();
   };
-  ink.onpointerup = ink.onpointercancel = () => { if (cur) drawStrokes(k, pad.strokes, size, size * 0.05, '#1F2A44'); cur = null; };
+  ink.onpointerup = ink.onpointercancel = () => { if (cur) { cur.done = true; redraw(); } cur = null; };
   return pad;
 }
 function maskOf(drawFn, W) {
@@ -1281,11 +1370,28 @@ function maskOf(drawFn, W) {
   for (let i = 0; i < W * W; i++) m[i] = d[i * 4 + 3] > 60 ? 1 : 0;
   return m;
 }
+// Počet tahů hiragany. Kde se běžně píše víc variant (き, さ, そ, り…), povolíme obě.
+const STROKES_BASE = {
+  'あ': 3, 'い': 2, 'う': 2, 'え': 2, 'お': 3, 'か': 3, 'き': [3, 4], 'く': 1, 'け': 3, 'こ': 2,
+  'さ': [2, 3], 'し': 1, 'す': 2, 'せ': 3, 'そ': [1, 2], 'た': 4, 'ち': 2, 'つ': 1, 'て': 1, 'と': 2,
+  'な': 4, 'に': 3, 'ぬ': 2, 'ね': 2, 'の': 1, 'は': 3, 'ひ': 1, 'ふ': 4, 'へ': 1, 'ほ': 4,
+  'ま': 3, 'み': 2, 'む': 3, 'め': 2, 'も': 3, 'や': 3, 'ゆ': 2, 'よ': 2,
+  'ら': 2, 'り': [1, 2], 'る': 1, 'れ': 2, 'ろ': 1, 'わ': 2, 'を': 3, 'ん': 1,
+};
+function strokeCounts(ch) {
+  const n = ch.normalize('NFD'), base = n[0];
+  const b = [].concat(STROKES_BASE[base] || []);
+  if (!b.length) return null;
+  const extra = n.includes('゙') ? [1, 2] : n.includes('゚') ? [1] : [0]; // ゛ smí být i jedním tahem
+  const out = new Set();
+  b.forEach((x) => extra.forEach((y) => out.add(x + y)));
+  return [...out].sort((a, c) => a - c);
+}
 function traceScore(strokes, ch) {
   const W = 100;
   const glyph = maskOf((c) => drawGlyph(c, ch, W, '#000'), W);
-  const glyphFat = maskOf((c) => drawGlyph(c, ch, W, '#000', W * 0.08), W);
-  const userFat = maskOf((c) => drawStrokes(c, strokes, W, W * 0.14), W);
+  const glyphFat = maskOf((c) => drawGlyph(c, ch, W, '#000', W * 0.05), W);
+  const userFat = maskOf((c) => drawStrokes(c, strokes, W, W * 0.1), W);
   const userThin = maskOf((c) => drawStrokes(c, strokes, W, W * 0.04), W);
   let g = 0, gc = 0, u = 0, uc = 0;
   for (let i = 0; i < W * W; i++) {
@@ -1293,8 +1399,22 @@ function traceScore(strokes, ch) {
     if (userThin[i]) { u++; if (glyphFat[i]) uc++; }
   }
   const coverage = g ? gc / g : 0, precision = u ? uc / u : 0;
-  const score = Math.round(100 * (0.6 * coverage + 0.4 * precision));
-  return { score, pass: coverage >= 0.72 && precision >= 0.65, coverage, precision };
+  const score = Math.round(100 * (0.5 * coverage + 0.5 * precision));
+  const want = strokeCounts(ch), got = strokes.length;
+  const strokesOk = !want || want.includes(got);
+  return { score, pass: strokesOk && coverage >= 0.8 && precision >= 0.8, coverage, precision, strokesOk, want, got };
+}
+// Laskavá zpráva, co zlepšit (žádný trest, jen rada).
+function traceHint(sc, ch) {
+  if (!sc.strokesOk) {
+    const w = sc.want, n = w[w.length - 1];
+    const tahy = (x) => (x === 1 ? 'tah' : x < 5 ? 'tahy' : 'tahů');
+    const wantTxt = w.length > 1 ? `${w[0]}–${n} tahy` : `${n} ${tahy(n)}`;
+    return `${ch} se píše na ${wantTxt}, ty máš ${sc.got}. Každý tah = jedno zvednutí prstu.`;
+  }
+  if (sc.coverage < 0.8) return `Shoda ${sc.score} %. Kousek znaku chybí – obtáhni celý šedý znak.`;
+  if (sc.precision < 0.8) return `Shoda ${sc.score} %. Trochu ujíždíš mimo – jeď pomaleji po šedé čáře.`;
+  return `Shoda ${sc.score} %.`;
 }
 // rozpoznávání volného kreslení (jednoduché porovnání tvarů)
 const GRID = 20;
@@ -1410,7 +1530,7 @@ function openTrace(k, box) {
     const sc = traceScore(pad.strokes, k);
     S.stats.traces++;
     logEvent({ type: 'trace', kana: k, score: sc.score, pass: sc.pass ? 1 : 0, lesson: '' });
-    if (sc.pass) { S.coins += 1; toast(`Výborně! Shoda ${sc.score} % · +1 mince`); beep(true); } else toast(`Shoda ${sc.score} % – zkus to ještě jednou.`);
+    if (sc.pass) { S.coins += 1; toast(`Výborně! Shoda ${sc.score} % · +1 mince`); beep(true); } else toast(`${traceHint(sc, k)} Zkus to ještě jednou.`);
     save(); pad.clear();
   };
 }
@@ -1585,11 +1705,12 @@ function renderParent() {
       <label class="kv"><span>Romaji pod znaky</span>
         <select id="romaji"><option value="auto">Jen u neznámých znaků</option><option value="always">Vždy</option></select></label>
       <label class="kv"><span>Zvuk</span><input type="checkbox" id="sound" ${S.settings.sound ? 'checked' : ''}></label>
-      ${JA_VOICES.length ? `
+      ${JA_VOICES.length || AUDIO_SET.size ? `
       <label class="kv"><span>Japonský hlas</span>
-        <select id="voice">${JA_VOICES.map((v) => `<option value="${esc(v.name)}" ${JA_VOICE && v.name === JA_VOICE.name ? 'selected' : ''}>${esc(v.name)}${FUNNY_VOICE.test(v.name) ? ' (legrační)' : ''}</option>`).join('')}</select></label>
+        <select id="voice">${AUDIO_SET.size ? `<option value="${REC}" ${useRec() ? 'selected' : ''}>Nahraný hlas (nejlepší)</option>` : ''}${JA_VOICES.map((v) => `<option value="${esc(v.name)}" ${!useRec() && JA_VOICE && v.name === JA_VOICE.name ? 'selected' : ''}>Telefon: ${esc(v.name)}${FUNNY_VOICE.test(v.name) ? ' (legrační)' : ''}</option>`).join('')}</select></label>
       <button class="btn wide ghost" data-voicetest>${ic('volume-2')} Vyzkoušet hlas</button>` : `<p class="small err">${ic('triangle-alert')} Japonský hlas v tomto zařízení chybí.</p>`}
-      <p class="small muted">Lepší výslovnost: stáhni kvalitnější japonský hlas.<br>
+      ${AUDIO_SET.size ? `<p class="small muted">Nahraný hlas: VOICEVOX:ずんだもん. Zní stejně na každém telefonu a funguje i bez hlasu v telefonu. Hlas telefonu se použije jen tam, kde nahrávka chybí.</p>` : ''}
+      <p class="small muted">Hlas telefonu jde vylepšit stažením kvalitnějšího japonského hlasu.<br>
         <b>iPhone:</b> Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → Japonština → stáhni „Kyoko (vylepšený)“ nebo „O-ren (prémiový)“. Pak appku zavři a otevři znovu a vyber ho tady.<br>
         <b>Android:</b> Nastavení → Systém → Jazyky → Převod textu na řeč → Google → Instalovat hlasová data → japonština.</p>
     </div>
@@ -1605,7 +1726,7 @@ function renderParent() {
   $('#romaji').onchange = (e) => { S.settings.romaji = e.target.value; save(); logEvent({ type: 'setting', romaji: e.target.value }); };
   $('#sound').onchange = (e) => { S.settings.sound = e.target.checked; save(); };
   const vs = $('#voice');
-  if (vs) vs.onchange = () => { localStorage.setItem(LS_VOICE, vs.value); initVoices(); logEvent({ type: 'setting', voice: vs.value }); speak('こんにちは。ありがとう。'); };
+  if (vs) vs.onchange = () => { if (vs.value === REC) localStorage.removeItem(LS_VMODE); else { localStorage.setItem(LS_VMODE, 'tts'); localStorage.setItem(LS_VOICE, vs.value); } initVoices(); logEvent({ type: 'setting', voice: vs.value }); speak('こんにちは。ありがとう。'); };
   const vt = $('[data-voicetest]');
   if (vt) vt.onclick = () => speak('こんにちは。わたしは キコ です。いっしょに がんばろう!');
   $$('[data-link]').forEach((b) => b.onclick = async () => {
@@ -1658,7 +1779,7 @@ function renderParent() {
 // =====================================================================
 //  START
 // =====================================================================
-window.addEventListener('error', (e) => { try { logEvent({ type: 'error', msg: String(e.message).slice(0, 300), src: `${e.filename}:${e.lineno}` }); } catch (x) { /* nic */ } });
+window.addEventListener('error', (e) => { if (!e.filename && /^Script error/.test(e.message || '')) return; try { logEvent({ type: 'error', msg: String(e.message).slice(0, 300), src: `${e.filename}:${e.lineno}` }); } catch (x) { /* nic */ } });
 let visibleSince = now();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
@@ -1667,7 +1788,7 @@ document.addEventListener('visibilitychange', () => {
   } else { visibleSince = now(); sync(); }
 });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: JA_VOICE ? JA_VOICE.name : '' });
+logEvent({ type: 'open', app: APP_VERSION, ua: navigator.userAgent.slice(0, 120), voice: useRec() ? 'rec' : JA_VOICE ? JA_VOICE.name : '' });
 // odemčené zařízení s uloženou starou konfigurací (např. jiná adresa tabulky) si ji samo obnoví
 async function refreshCfg() {
   const c = getCfg(), u = window.ENC_CONFIG && window.ENC_CONFIG.upd;

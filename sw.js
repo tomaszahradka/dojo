@@ -1,7 +1,7 @@
 // Service worker – appka funguje i offline. Nejdřív síť (aby se nové verze
 // projevily hned), při výpadku z mezipaměti. Při vydání zvyš CACHE.
-const CACHE = 'dojo-v7';
-const CORE = ['./', 'index.html', 'css/style.css?v=7', 'js/config.js?v=7', 'js/data.js?v=7', 'js/app.js?v=7', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+const CACHE = 'dojo-v8';
+const CORE = ['./', 'index.html', 'css/style.css?v=8', 'js/config.js?v=8', 'js/data.js?v=8', 'js/audio.js?v=8', 'js/app.js?v=8', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -21,6 +21,13 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (url.origin !== location.origin) return;
+  if (url.pathname.includes('/audio/')) { // nahrávky se podle jména nemění – stačí stáhnout jednou
+    e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request).then((res) => {
+      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+      return res;
+    })));
+    return;
+  }
   e.respondWith(fetch(e.request).then((res) => {
     const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return res;
   }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));

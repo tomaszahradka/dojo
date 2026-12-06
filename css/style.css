@@ -32,7 +32,7 @@ body {
   line-height: 1.45;
   overscroll-behavior-y: contain;
 }
-#app { max-width: 520px; margin: 0 auto; min-height: 100vh; position: relative; }
+#app { max-width: 520px; margin: 0 auto; min-height: 100vh; min-height: 100dvh; position: relative; }
 button { font: inherit; color: inherit; cursor: pointer; }
 h1, h2, h3 { margin: .3em 0; line-height: 1.2; }
 h1 { font-size: 26px; } h2 { font-size: 21px; } h3 { font-size: 17px; }
@@ -159,13 +159,16 @@ select { width: auto; }
 .prog i { display: block; height: 100%; background: var(--green); }
 
 /* ---- lekce ---- */
-.lesson { min-height: 100vh; display: flex; flex-direction: column; padding: 0 16px; padding-top: env(safe-area-inset-top); }
+/* Lekce = pevná obrazovka jako v appce: horní lišta a tlačítko jsou vždy vidět, roluje jen střed. */
+.lesson { height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: 0 16px; padding-top: env(safe-area-inset-top); overflow: hidden; }
 .ltop { display: flex; align-items: center; gap: 10px; padding: 12px 0; }
 .bar { flex: 1; height: 16px; background: #EDE4D2; border-radius: 99px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--gold), var(--red)); border-radius: 99px; transition: width .3s; }
-.lbody { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; padding: max(16px, 5vh) 0 16px; }
+.lbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; justify-content: flex-start; padding: clamp(8px, 3dvh, 28px) 0 12px; }
+.lbody > * { flex-shrink: 0; }
 .lbody > .q { text-align: center; }
-.lfoot { padding: 12px 0 calc(16px + env(safe-area-inset-bottom)); }
+.lfoot { flex-shrink: 0; padding: 10px 0 calc(12px + env(safe-area-inset-bottom)); }
+.lfoot .fb { max-height: 42dvh; overflow-y: auto; }
 .lfoot > .btn.ghost.small { margin: 0 auto; display: flex; }
 .prompt { text-align: center; margin-bottom: 18px; }
 .q { font-size: 20px; font-weight: 800; margin: 0 0 10px; }
@@ -211,7 +214,7 @@ select { width: auto; }
 .fb.ok .fbh { color: #2F6E33; } .fb.bad .fbh { color: #A4541A; }
 .fbx { margin: 8px 0; font-size: 17px; }
 .fbk { font-family: var(--jfont); font-size: 34px; font-weight: 700; vertical-align: middle; }
-.padwrap { position: relative; width: min(78vw, 300px); aspect-ratio: 1; margin: 6px auto; background: #fff; border: 2px solid var(--line); border-radius: 20px; touch-action: none; }
+.padwrap { position: relative; width: min(78vw, 300px, 46dvh); aspect-ratio: 1; margin: 6px auto; background: #fff; border: 2px solid var(--line); border-radius: 20px; touch-action: none; }
 .padwrap canvas { position: absolute; inset: 0; touch-action: none; }
 .padwrap.free { width: min(86vw, 340px); }
 .tracehead { font-size: 22px; }
@@ -371,3 +374,26 @@ body[data-theme="fire"], .theme-prev[data-prev="fire"] .prev {
 .form input { font: inherit; font-weight: 600; font-size: 18px; padding: 10px 12px; border: 2px solid var(--line); border-radius: 12px; background: #fff; }
 .linkbox { width: 100%; font: 13px/1.4 ui-monospace, monospace; padding: 10px; border: 2px solid var(--line); border-radius: 12px; margin: 8px 0; word-break: break-all; }
 .lock .linkbtn { margin-top: 14px; }
+
+/* Menší telefony / Android s lištami: všechno o kus kompaktnější, ať je tlačítko vidět bez rolování. */
+@media (max-height: 760px) {
+  .ltop { padding: 8px 0; }
+  .q { font-size: 18px; margin-bottom: 8px; }
+  .bigk { font-size: 84px; }
+  .rom { font-size: 26px; }
+  .opts { gap: 8px; }
+  .opt { padding: 10px; min-height: 52px; font-size: 18px; }
+  .kopt { font-size: 38px; }
+  .mt { min-height: 58px; }
+  .match, .match .col { gap: 8px; }
+  .say.big { width: 56px; height: 56px; }
+  .answer { min-height: 64px; margin-bottom: 10px; }
+  .fb { padding: 10px 12px; }
+  .fbx { margin: 4px 0; }
+}
+@media (max-height: 640px) {
+  .bigk { font-size: 68px; }
+  .kopt { font-size: 32px; }
+  .opt { min-height: 46px; padding: 8px; }
+  .wordbig, .sentq { font-size: 28px; }
+}
