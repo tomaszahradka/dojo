@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.4.4';
+const APP_VERSION = '1.4.5';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -1736,27 +1736,59 @@ const GUIDE_W = 0.085; // tloušťka šedého znaku (podíl velikosti plochy)
 function drawOrder(g, ks, size) {
   g.save();
   const placed = [];
+  // kus tahu od začátku do délky len (souřadnice 0–1)
+  const head = (st, len) => {
+    const out = [st[0]]; let acc = 0;
+    for (let i = 1; i < st.length; i++) {
+      const a = st[i - 1], b = st[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (acc + d >= len) { const t = (len - acc) / d; out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); return out; }
+      acc += d; out.push(b);
+    }
+    return out;
+  };
+  const lenOf = (st) => st.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - st[i - 1][0], p[1] - st[i - 1][1]) : 0), 0);
+  // Šipky: čárkovaná čára od začátku tahu po jeho směru. Hrot se nesmí dotknout jiné šipky ani jiného hrotu –
+  // šipku, jejíž hrot naráží, zkracujeme, dokud nejsou všechny volné.
+  const near = (p, q, d) => Math.hypot(p[0] - q[0], p[1] - q[1]) < d;
+  const lens = ks.map((st) => Math.min(0.24, lenOf(st) * 0.6));
+  const segs = ks.map((st, i) => head(st, lens[i]));
+  const badgeAt = ks.map((st) => { // přibližná poloha kolečka s číslem
+    const a = st[0], b = st[Math.min(st.length - 1, 3)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    return [a[0] - (b[0] - a[0]) / l * 0.04, a[1] - (b[1] - a[1]) / l * 0.04];
+  });
+  for (let round = 0; round < 10; round++) {
+    let moved = false;
+    segs.forEach((sg, i) => {
+      const tp = sg[sg.length - 1];
+      const bad = segs.some((o, j) => j !== i && (near(o[o.length - 1], tp, 0.08) || near(badgeAt[j], tp, 0.06) || o.some((q) => near(q, tp, 0.045))));
+      if (bad && lens[i] > 0.06) { lens[i] *= 0.8; segs[i] = head(ks[i], lens[i]); moved = true; }
+    });
+    if (!moved) break;
+  }
   ks.forEach((st, i) => {
-    const n = st.length, a = st[0], b = st[Math.min(n - 1, 3)];
+    const a = st[0], b = st[Math.min(st.length - 1, 3)];
     let dx = b[0] - a[0], dy = b[1] - a[1];
     const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
-    // šipka zhruba ve 45 % délky tahu
-    if (n > 6) {
-      const j = Math.round(n * 0.45), p = st[j], q0 = st[Math.max(0, j - 2)], q1 = st[Math.min(n - 1, j + 2)];
-      let ax = q1[0] - q0[0], ay = q1[1] - q0[1];
-      const al = Math.hypot(ax, ay) || 1; ax /= al; ay /= al;
-      const s = size * 0.05, x = p[0] * size, y = p[1] * size;
-      g.strokeStyle = 'rgba(217,65,43,.75)'; g.lineWidth = size * 0.014; g.lineCap = 'round'; g.lineJoin = 'round';
-      g.beginPath();
-      g.moveTo(x - ax * s - ay * s * 0.7, y - ay * s + ax * s * 0.7);
-      g.lineTo(x, y);
-      g.lineTo(x - ax * s + ay * s * 0.7, y - ay * s - ax * s * 0.7);
-      g.stroke();
-    }
-    // kolečko s číslem kousek před začátkem tahu
-    const r = size * 0.042;
-    let cx = (a[0] - dx * 0.055) * size, cy = (a[1] - dy * 0.055) * size;
-    // u malých tahů (゛ ゜) se čísla překrývají – odsuneme je od už umístěných
+    const seg = segs[i], tip = seg[seg.length - 1];
+    const prev = seg[Math.max(0, seg.length - 2)];
+    let ax = tip[0] - prev[0], ay = tip[1] - prev[1];
+    const al = Math.hypot(ax, ay) || 1; ax /= al; ay /= al;
+    const hs = size * 0.032; // velikost hrotu
+    g.strokeStyle = g.fillStyle = 'rgba(217,65,43,.9)';
+    g.lineWidth = Math.max(1.5, size * 0.007); g.lineCap = 'round';
+    g.setLineDash([size * 0.022, size * 0.016]);
+    g.beginPath();
+    seg.forEach((p, j) => (j ? g.lineTo(p[0] * size - (j === seg.length - 1 ? ax * hs * 0.6 : 0), p[1] * size - (j === seg.length - 1 ? ay * hs * 0.6 : 0)) : g.moveTo(p[0] * size, p[1] * size)));
+    g.stroke(); g.setLineDash([]);
+    const x = tip[0] * size, y = tip[1] * size;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x - ax * hs - ay * hs * 0.5, y - ay * hs + ax * hs * 0.5);
+    g.lineTo(x - ax * hs + ay * hs * 0.5, y - ay * hs - ax * hs * 0.5);
+    g.closePath(); g.fill();
+    // malé kolečko s číslem těsně před začátkem tahu
+    const r = size * 0.028;
+    let cx = (a[0] - dx * 0.04) * size, cy = (a[1] - dy * 0.04) * size;
     for (let t = 0; t < 12 && placed.some(([px, py]) => Math.hypot(px - cx, py - cy) < r * 2.1); t++) {
       const [px, py] = placed.find(([qx, qy]) => Math.hypot(qx - cx, qy - cy) < r * 2.1);
       let ux = cx - px, uy = cy - py; const ul = Math.hypot(ux, uy) || 1;
@@ -1766,8 +1798,8 @@ function drawOrder(g, ks, size) {
     cx = Math.min(size - r - 2, Math.max(r + 2, cx)); cy = Math.min(size - r - 2, Math.max(r + 2, cy));
     placed.push([cx, cy]);
     g.fillStyle = '#D9412B'; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#fff'; g.font = `800 ${Math.round(r * 1.35)}px Nunito, sans-serif`;
-    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), cx, cy + r * 0.06);
+    g.fillStyle = '#fff'; g.font = `800 ${Math.round(r * 1.4)}px Nunito, sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), cx, cy + r * 0.08);
   });
   g.restore();
 }
