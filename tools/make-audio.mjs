@@ -14,6 +14,7 @@ const ENGINE = process.env.VOICEVOX || 'http://127.0.0.1:50021';
 const SPEAKER = Number(process.env.SPEAKER || 3); // 3 = ずんだもん (ノーマル)
 const ROOT = new URL('..', import.meta.url).pathname;
 const OUT = path.join(ROOT, 'audio');
+// Kredit vyžadovaný podmínkami VOICEVOX: v appce je „VOICEVOX:ずんだもん“ (Nastavení → Japonský hlas).
 const ALL = process.argv.includes('--all');
 
 const src = fs.readFileSync(path.join(ROOT, 'js/data.js'), 'utf8');
@@ -52,11 +53,23 @@ for (const t of list) {
 }
 if (process.argv.includes('--list')) { console.log(`${keys.size} textů`); process.exit(0); }
 
+// Ruční výslovnost tam, kde engine čte špatně (zápis AquesTalk: ' = přízvuk, / = hranice slov).
+// Kontrola: porovnej napsané s q.kana (viz tools/make-audio.mjs --check).
+const OVERRIDE = {
+  'ぼくはたたかう': "ボ'クワ/タタカ'ウ", // engine čte „tatakaa“
+};
+const KATA = (s) => s.replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
 async function synth(text) {
-  const q = await fetch(`${ENGINE}/audio_query?speaker=${SPEAKER}&text=${encodeURIComponent(text)}`, { method: 'POST' });
+  const single = !!KANA[text];
+  // Samotný znak posíláme jako katakanu, jinak engine čte は jako „wa“ a へ jako „e“ (jako částice).
+  const q = await fetch(`${ENGINE}/audio_query?speaker=${SPEAKER}&text=${encodeURIComponent(single ? KATA(text) : text)}`, { method: 'POST' });
   if (!q.ok) throw new Error(`audio_query ${q.status} pro ${text}`);
   const query = await q.json();
-  const single = [...text].length <= 2; // samotný znak: o kousek pomaleji
+  if (OVERRIDE[text]) {
+    const a = await fetch(`${ENGINE}/accent_phrases?speaker=${SPEAKER}&is_kana=true&text=${encodeURIComponent(OVERRIDE[text])}`, { method: 'POST' });
+    if (!a.ok) throw new Error(`accent_phrases ${a.status} pro ${text}`);
+    query.accent_phrases = await a.json();
+  }
   query.speedScale = single ? 0.85 : 0.92;
   query.prePhonemeLength = 0.08;
   query.postPhonemeLength = 0.12;
@@ -82,7 +95,12 @@ for (const [k, t] of keys) {
   if (!ALL && fs.existsSync(file)) continue;
   const wav = path.join(tmp, `${k}.wav`);
   fs.writeFileSync(wav, await synth(t));
-  execFileSync('afconvert', ['-f', 'm4af', '-d', 'aac', '-b', '40000', wav, file]);
+  // Každou nahrávku zesílíme na stejnou špičku (−3 dB): samotné znaky i věty jsou stejně hlasité.
+  let peak = 0;
+  try { peak = Number(/max_volume: (-?[\d.]+) dB/.exec(execFileSync('sh', ['-c', `ffmpeg -hide_banner -i "${wav}" -af volumedetect -f null - 2>&1`], { encoding: 'utf8' }))[1]); } catch (e) { peak = -3; }
+  const norm = path.join(tmp, `${k}.n.wav`);
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-af', `volume=${(-3 - peak).toFixed(1)}dB`, norm]);
+  execFileSync('afconvert', ['-f', 'm4af', '-d', 'aac', '-b', '40000', norm, file]);
   made++;
   if (made % 25 === 0) console.log(`… ${made}`);
 }
