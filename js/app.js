@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.4.3';
+const APP_VERSION = '1.4.4';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -1463,9 +1463,11 @@ const EX = {
     const k = splitId(ex.id)[1];
     lessonShell(`<p class="q">Obtáhni znak <b>${k}</b> (${KANA[k].r})</p>
       <div class="padwrap"><canvas class="guide"></canvas><canvas class="ink"></canvas></div>
-      <p class="small muted center">Kresli prstem přes šedý znak.</p>`,
-      `<div class="row"><button class="btn ghost" data-clear>Smazat</button><button class="btn primary" data-done>Hotovo</button></div>`);
+      <p class="small muted center">Čísla = pořadí tahů, šipky = směr. Kresli prstem přes šedý znak.</p>`,
+      `<div class="row"><button class="btn ghost" data-demo>${ic('play')} Ukaž</button><button class="btn ghost" data-clear>Smazat</button><button class="btn primary" data-done>Hotovo</button></div>`);
     const pad = makePad($('.padwrap'), k);
+    $('[data-demo]').onclick = () => { pad.clear(); pad.demo(); };
+    if (!pad.hasOrder) $('[data-demo]').remove(); else setTimeout(pad.demo, 350);
     let tries = 0;
     $('[data-clear]').onclick = () => pad.clear();
     $('[data-done]').onclick = () => {
@@ -1724,6 +1726,51 @@ function drawBrush(ctx, strokes, size, color) {
   }
   ctx.restore();
 }
+// Pořadí tahů (KanjiVG): lomené čáry v souřadnicích 0–1.
+function kanaStrokes(ch) {
+  const d = typeof KANA_STROKES !== 'undefined' && KANA_STROKES[ch];
+  return d ? d.map((st) => st.map(([x, y]) => [x / 109, y / 109])) : null;
+}
+const GUIDE_W = 0.085; // tloušťka šedého znaku (podíl velikosti plochy)
+// Číslo tahu u jeho začátku a šipka ve směru psaní.
+function drawOrder(g, ks, size) {
+  g.save();
+  const placed = [];
+  ks.forEach((st, i) => {
+    const n = st.length, a = st[0], b = st[Math.min(n - 1, 3)];
+    let dx = b[0] - a[0], dy = b[1] - a[1];
+    const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    // šipka zhruba ve 45 % délky tahu
+    if (n > 6) {
+      const j = Math.round(n * 0.45), p = st[j], q0 = st[Math.max(0, j - 2)], q1 = st[Math.min(n - 1, j + 2)];
+      let ax = q1[0] - q0[0], ay = q1[1] - q0[1];
+      const al = Math.hypot(ax, ay) || 1; ax /= al; ay /= al;
+      const s = size * 0.05, x = p[0] * size, y = p[1] * size;
+      g.strokeStyle = 'rgba(217,65,43,.75)'; g.lineWidth = size * 0.014; g.lineCap = 'round'; g.lineJoin = 'round';
+      g.beginPath();
+      g.moveTo(x - ax * s - ay * s * 0.7, y - ay * s + ax * s * 0.7);
+      g.lineTo(x, y);
+      g.lineTo(x - ax * s + ay * s * 0.7, y - ay * s - ax * s * 0.7);
+      g.stroke();
+    }
+    // kolečko s číslem kousek před začátkem tahu
+    const r = size * 0.042;
+    let cx = (a[0] - dx * 0.055) * size, cy = (a[1] - dy * 0.055) * size;
+    // u malých tahů (゛ ゜) se čísla překrývají – odsuneme je od už umístěných
+    for (let t = 0; t < 12 && placed.some(([px, py]) => Math.hypot(px - cx, py - cy) < r * 2.1); t++) {
+      const [px, py] = placed.find(([qx, qy]) => Math.hypot(qx - cx, qy - cy) < r * 2.1);
+      let ux = cx - px, uy = cy - py; const ul = Math.hypot(ux, uy) || 1;
+      if (ul < 0.5) { ux = -dy; uy = dx; } else { ux /= ul; uy /= ul; }
+      cx += ux * r * 0.8; cy += uy * r * 0.8;
+    }
+    cx = Math.min(size - r - 2, Math.max(r + 2, cx)); cy = Math.min(size - r - 2, Math.max(r + 2, cy));
+    placed.push([cx, cy]);
+    g.fillStyle = '#D9412B'; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fff'; g.font = `800 ${Math.round(r * 1.35)}px Nunito, sans-serif`;
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(i + 1), cx, cy + r * 0.06);
+  });
+  g.restore();
+}
 function makePad(wrap, guideChar) {
   const guide = $('.guide', wrap), ink = $('.ink', wrap);
   const dpr = window.devicePixelRatio || 1;
@@ -1731,16 +1778,44 @@ function makePad(wrap, guideChar) {
   for (const c of [guide, ink]) { c.width = size * dpr; c.height = size * dpr; c.style.width = c.style.height = size + 'px'; }
   const g = guide.getContext('2d'), k = ink.getContext('2d');
   g.scale(dpr, dpr); k.scale(dpr, dpr);
-  const drawGuide = () => {
+  const ks = guideChar && kanaStrokes(guideChar);
+  let anim = 0;
+  // done = kolik tahů je už „napsaných“ (desetinné číslo při animaci); null = bez animace
+  const drawGuide = (done = null) => {
     g.clearRect(0, 0, size, size);
-    g.strokeStyle = 'rgba(0,0,0,.08)'; g.setLineDash([6, 6]);
+    g.strokeStyle = 'rgba(0,0,0,.08)'; g.setLineDash([6, 6]); g.lineWidth = 1;
     g.beginPath(); g.moveTo(size / 2, 0); g.lineTo(size / 2, size); g.moveTo(0, size / 2); g.lineTo(size, size / 2); g.stroke();
     g.setLineDash([]);
-    if (guideChar) drawGlyph(g, guideChar, size, 'rgba(46,74,125,.18)');
+    if (!guideChar) return;
+    if (!ks) { drawGlyph(g, guideChar, size, 'rgba(46,74,125,.18)'); return; }
+    drawStrokes(g, ks, size, size * GUIDE_W, 'rgba(46,74,125,.18)');
+    if (done == null) { drawOrder(g, ks, size); return; }
+    const full = Math.floor(done), part = done - full;
+    const shown = ks.slice(0, full);
+    if (full < ks.length && part > 0) shown.push(ks[full].slice(0, Math.max(1, Math.ceil(ks[full].length * part))));
+    drawStrokes(g, shown, size, size * GUIDE_W, 'rgba(217,65,43,.85)');
+    const tip = shown.length && shown[shown.length - 1].slice(-1)[0];
+    if (tip && done < ks.length) { g.fillStyle = '#2A2320'; g.beginPath(); g.arc(tip[0] * size, tip[1] * size, size * 0.022, 0, Math.PI * 2); g.fill(); }
   };
-  document.fonts.load(`80px "Zen Maru Gothic"`, guideChar || 'あ').then(drawGuide, drawGuide);
-  drawGuide();
-  const pad = { strokes: [], clear() { pad.strokes = []; k.clearRect(0, 0, size, size); } };
+  const stopDemo = () => { if (anim) { cancelAnimationFrame(anim); anim = 0; drawGuide(); } };
+  // Animace: tahy se postupně „napíšou“ červeně ve správném pořadí a směru.
+  const demo = () => {
+    if (!ks) return;
+    stopDemo();
+    const per = 650, gap = 220, t0 = performance.now();
+    const step = (now) => {
+      const t = now - t0, i = Math.floor(t / (per + gap));
+      if (i >= ks.length) { anim = 0; drawGuide(ks.length); setTimeout(() => { if (!anim) drawGuide(); }, 500); return; }
+      drawGuide(i + Math.min(1, (t - i * (per + gap)) / per));
+      anim = requestAnimationFrame(step);
+    };
+    anim = requestAnimationFrame(step);
+  };
+  if (ks) drawGuide(); else {
+    document.fonts.load(`80px "Zen Maru Gothic"`, guideChar || 'あ').then(() => drawGuide(), () => drawGuide());
+    drawGuide();
+  }
+  const pad = { strokes: [], demo, hasOrder: !!ks, clear() { pad.strokes = []; k.clearRect(0, 0, size, size); } };
   let cur = null;
   const pos = (e) => {
     const r = ink.getBoundingClientRect();
@@ -1749,7 +1824,7 @@ function makePad(wrap, guideChar) {
     return p;
   };
   const redraw = () => { k.clearRect(0, 0, size, size); drawBrush(k, pad.strokes, size, inkPaint(k, size)); };
-  ink.onpointerdown = (e) => { ink.setPointerCapture(e.pointerId); cur = [pos(e)]; pad.strokes.push(cur); redraw(); };
+  ink.onpointerdown = (e) => { stopDemo(); ink.setPointerCapture(e.pointerId); cur = [pos(e)]; pad.strokes.push(cur); redraw(); };
   ink.onpointermove = (e) => {
     if (!cur) return;
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
@@ -1786,8 +1861,9 @@ function strokeCounts(ch) {
 }
 function traceScore(strokes, ch) {
   const W = 100;
-  const glyph = maskOf((c) => drawGlyph(c, ch, W, '#000'), W);
-  const glyphFat = maskOf((c) => drawGlyph(c, ch, W, '#000', W * 0.05), W);
+  const ks = kanaStrokes(ch);
+  const glyph = maskOf((c) => (ks ? drawStrokes(c, ks, W, W * GUIDE_W) : drawGlyph(c, ch, W, '#000')), W);
+  const glyphFat = maskOf((c) => (ks ? drawStrokes(c, ks, W, W * (GUIDE_W + 0.05)) : drawGlyph(c, ch, W, '#000', W * 0.05)), W);
   const userFat = maskOf((c) => drawStrokes(c, strokes, W, W * 0.1), W);
   const userThin = maskOf((c) => drawStrokes(c, strokes, W, W * 0.04), W);
   let g = 0, gc = 0, u = 0, uc = 0;
@@ -1918,9 +1994,12 @@ const KIKO_GUESS = (s) => (s > 0.75 ? 'Tohle poznám hned! Je to:' : s > 0.55 ? 
 function openTrace(k, box) {
   box.innerHTML = `<div class="card center"><div class="tracehead"><span class="fbk">${k}</span> = <b>${KANA[k].r}</b> ${speakBtn(k)}</div>
     <div class="padwrap"><canvas class="guide"></canvas><canvas class="ink"></canvas></div>
-    <div class="row"><button class="btn ghost" data-clear2>Smazat</button><button class="btn primary" data-done2>Hotovo</button></div>
+    <div class="row"><button class="btn ghost" data-demo2>${ic('play')} Ukaž</button><button class="btn ghost" data-clear2>Smazat</button><button class="btn primary" data-done2>Hotovo</button></div>
+    <p class="small muted">Čísla = pořadí tahů, šipky = směr.</p>
     <p class="small muted">${ic('lightbulb')} ${esc(KANA[k].m)}</p></div>`;
   const pad = makePad($('.padwrap', box), k);
+  $('[data-demo2]', box).onclick = () => { pad.clear(); pad.demo(); };
+  if (!pad.hasOrder) $('[data-demo2]', box).remove(); else setTimeout(pad.demo, 350);
   $('[data-clear2]', box).onclick = () => pad.clear();
   $('[data-done2]', box).onclick = () => {
     if (!pad.strokes.length) return toast('Nejdřív něco nakresli.');
@@ -2157,6 +2236,7 @@ function renderParent() {
         <select id="voice">${AUDIO_SET.size ? `<option value="${REC}" ${useRec() ? 'selected' : ''}>Nahraný hlas (nejlepší)</option>` : ''}${JA_VOICES.map((v) => `<option value="${esc(v.name)}" ${!useRec() && JA_VOICE && v.name === JA_VOICE.name ? 'selected' : ''}>Telefon: ${esc(v.name)}${FUNNY_VOICE.test(v.name) ? ' (legrační)' : ''}</option>`).join('')}</select></label>
       <button class="btn wide ghost" data-voicetest>${ic('volume-2')} Vyzkoušet hlas</button>` : `<p class="small err">${ic('triangle-alert')} Japonský hlas v tomto zařízení chybí.</p>`}
       ${AUDIO_SET.size ? `<p class="small muted">Nahraný hlas: VOICEVOX:No.7. Zní stejně na každém telefonu a funguje i bez hlasu v telefonu. Hlas telefonu se použije jen tam, kde nahrávka chybí.</p>` : ''}
+      <p class="small muted">Pořadí tahů: KanjiVG (kanjivg.tagaini.net), © Ulrich Apel, CC BY-SA 3.0.</p>
       <p class="small muted">Hlas telefonu jde vylepšit stažením kvalitnějšího japonského hlasu.<br>
         <b>iPhone:</b> Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → Japonština → stáhni „Kyoko (vylepšený)“ nebo „O-ren (prémiový)“. Pak appku zavři a otevři znovu a vyber ho tady.<br>
         <b>Android:</b> Nastavení → Systém → Jazyky → Převod textu na řeč → Google → Instalovat hlasová data → japonština.</p>
