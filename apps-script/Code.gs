@@ -123,7 +123,7 @@ function writeEvents(events, pid) {
   append('lessons', L);
   append('journal', J);
 }
-function modeName(m) { return { unit: 'lekce', review: 'trénink', boss: 'zkouška' }[m] || m; }
+function modeName(m) { return { unit: 'lekce', review: 'trénink', boss: 'zkouška', warmup: 'rozcvička', examwarm: 'rozcvička před zkouškou', twins: 'dvojčata' }[m] || m; }
 function journalText(ev) {
   switch (ev.type) {
     case 'feedback': return 'nálada: ' + (['', 'nic moc', 'dobré', 'super'][ev.mood || 0] || '–') + (ev.text ? ' – ' + ev.text : '');
@@ -140,6 +140,7 @@ function journalText(ev) {
     case 'exam': return 'zkouška ' + ev.belt + ': ' + ev.stars + ' hvězdy (' + ev.acc + ' %)';
     case 'seal': return 'pečeť mistra: lekce ' + ev.unit;
     case 'story': return 'příběh ' + ev.story + ': ' + ev.good + '/' + ev.total;
+    case 'week': return 'týdenní bonus (+' + ev.coins + ')';
     case 'badge': return 'odznak: ' + ev.badge + ' (+' + ev.coins + ')';
     case 'reset': return 'ZAČÁTEK ZNOVU – pokrok vynulován (gen ' + ev.gen + ')';
     case 'hint_buy': return 'nápověda za ' + ev.cost + ' mincí';
@@ -172,6 +173,7 @@ function mergeState(old, inc) {
   } else m.coins = Math.max(m.coins || 0, old.coins || 0);
   m.badges = Object.assign({}, old.badges || {}, m.badges || {});
   if ((old.chest || '') > (m.chest || '')) m.chest = old.chest;
+  m.weeks = Object.assign({}, old.weeks || {}, m.weeks || {});
   ['sealed', 'stories'].forEach(function (k) { m[k] = Object.assign({}, old[k] || {}, m[k] || {}); });
   m.exams = Object.assign({}, old.exams || {}, m.exams || {});
   Object.keys(old.exams || {}).forEach(function (k) { if (((old.exams[k] || {}).stars || 0) > ((m.exams[k] || {}).stars || 0)) m.exams[k] = old.exams[k]; });

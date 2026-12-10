@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.4.5';
+const APP_VERSION = '1.4.6';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -79,6 +79,8 @@ function freshState() {
     earned: 0, spent: 0, sealed: {}, exams: {}, stories: {}, conf: {}, ink: 'ink_tush', kiko: [],
     // v1.4.2: gen = číslo „začátku znovu“ (vyšší gen při slučování vyhrává celý), odznaky, denní truhla
     gen: 0, badges: {}, chest: '',
+    // v1.4.6: týdenní razítka – weeks{pondělí: datum vyzvednutí bonusu}
+    weeks: {},
   };
 }
 const SHOP_ITEMS = () => [...THEMES, ...INKS, ...KIKO_ITEMS];
@@ -126,6 +128,7 @@ function mergeStates(local, remote) {
   m.coins = m.earned - m.spent; m.xp = Math.max(m.xp, b.xp);
   m.badges = { ...b.badges, ...m.badges };
   if ((b.chest || '') > (m.chest || '')) m.chest = b.chest;
+  m.weeks = { ...b.weeks, ...m.weeks };
   m.sealed = { ...b.sealed, ...m.sealed };
   m.stories = { ...b.stories, ...m.stories };
   for (const [k, v] of Object.entries(b.exams)) if (!m.exams[k] || (v.stars || 0) > (m.exams[k].stars || 0)) m.exams[k] = v;
@@ -757,6 +760,34 @@ const newToday = () => Object.values(S.items).filter((x) => x.first && dateStr(n
 const energyLimit = () => +S.settings.newPerDay || 0; // 0 = bez omezení
 const energyLeft = () => (energyLimit() ? Math.max(0, energyLimit() - newToday()) : 99);
 const unitHasNew = (u) => unitItems(u).some((id) => str(id) < 0);
+// Návrat po pauze: poslední tréninkový den před dneškem je aspoň 2 dny zpátky.
+function daysAway() {
+  const last = S.days.filter((d) => d < today()).sort().pop();
+  if (!last) return 0;
+  return Math.round((new Date(today() + 'T12:00') - new Date(last + 'T12:00')) / 864e5);
+}
+const backFromPause = () => !S.days.includes(today()) && daysAway() >= 2;
+// Týden po–ne: razítko za každý den s lekcí, za 4 dny bonus. Vynechaný den nic nebere.
+const WEEK_GOAL = 4, WEEK_BONUS = 50;
+function weekDays() {
+  const d = new Date(today() + 'T12:00');
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return Array.from({ length: 7 }, (_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return dateStr(x); });
+}
+function weekHtml() {
+  const wd = weekDays(), n = wd.filter((d) => S.days.includes(d)).length, got = !!S.weeks[wd[0]];
+  return `<section class="week">
+    <div class="wrow">${wd.map((d, i) => `<div class="wd ${S.days.includes(d) ? 'on' : ''} ${d === today() ? 'today' : ''}"><i>${S.days.includes(d) ? ic('stamp') : ''}</i><span>${['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'][i]}</span></div>`).join('')}</div>
+    <div class="small muted center">${got ? `${ic('check')} Týdenní bonus získán! Každý další den je jen pro radost.` : `${ic('gift')} ${Math.min(n, WEEK_GOAL)} / ${WEEK_GOAL} dnů tento týden → bonus ${WEEK_BONUS} mincí`}</div>
+  </section>`;
+}
+function claimWeek() {
+  const wd = weekDays();
+  if (S.weeks[wd[0]] || wd.filter((d) => S.days.includes(d)).length < WEEK_GOAL) return 0;
+  S.weeks[wd[0]] = today();
+  logEvent({ type: 'week', week: wd[0], coins: WEEK_BONUS });
+  return earn(WEEK_BONUS);
+}
 function energyHtml() {
   const lim = energyLimit();
   if (!lim) return '';
@@ -866,19 +897,23 @@ function renderMap() {
   const tired = energyLimit() && energyLeft() === 0 && unitHasNew(cu) && unitUnlocked(cu);
   const belt = currentBelt();
   const boss = bossUnlocked();
+  const back = backFromPause() && due >= 3;
   root.innerHTML = shell(`
     <section class="hello">
       ${kiko()}
-      <div class="bubble">${tired ? 'Dnes ses naučil spoustu nového! Teď se ti to musí v hlavě uležet – zítra budu mít zase sílu na nové znaky. Zatím můžeš trénovat, kreslit nebo číst příběhy.' : doneToday ? 'Dnes už máš splněno! Můžeš pokračovat, nebo si dát pauzu.' : pick(KIKO_LINES)}</div>
+      <div class="bubble">${back ? 'Vítej zpátky! Mozek si mezitím odpočinul – teď si to rychle osvěžíme. Dej si rozcvičku, jsou to jen 3 minutky.' : tired ? 'Dnes ses naučil spoustu nového! Teď se ti to musí v hlavě uležet – zítra budu mít zase sílu na nové znaky. Zatím můžeš trénovat, kreslit nebo číst příběhy.' : doneToday ? 'Dnes už máš splněno! Můžeš pokračovat, nebo si dát pauzu.' : pick(KIKO_LINES)}</div>
     </section>
     ${energyHtml()}
+    ${weekHtml()}
     <section class="rankbar">
       <div class="rkrow"><span><span class="rk">${r.k}</span> ${r.cz}</span><span class="beltchip">${belt ? `${beltSvg(belt, 26)} ${esc(belt.cz)}` : `${ic('award')} První pásek po lekci 2`}</span></div>
       <div class="xpbar"><i style="width:${nr ? Math.round(((S.xp - r.xp) / (nr.xp - r.xp)) * 100) : 100}%"></i></div>
       <div class="muted small">${nr ? `${S.xp} / ${nr.xp} XP do „${nr.cz}“` : `${S.xp} XP – nejvyšší hodnost!`}</div>
     </section>
-    ${due >= 3 ? `<button class="review-card" data-review>
-      <span class="big">${ic('repeat')}</span><span><b>Trénink</b><br><span class="muted">${due} věcí čeká na zopakování · cca ${Math.max(2, Math.round(due / 4))} min</span></span>
+    ${back ? `<button class="review-card warm" data-warmup>
+      <span class="big">${ic('sunrise')}</span><span><b>Rozcvička – 3 minuty</b><br><span class="muted">8 otázek, nejdřív to, co ti dává nejvíc zabrat</span></span>
+    </button>` : due >= 3 ? `<button class="review-card" data-review>
+      <span class="big">${ic('repeat')}</span><span><b>Trénink</b><br><span class="muted">${Math.min(due, 10)} otázek · cca ${Math.max(2, Math.round(Math.min(due, 10) / 3))} min</span></span>
     </button>` : ''}
     ${pairs.length ? `<button class="review-card twins-card" data-twins>
       <span class="big">${ic('copy')}</span><span><b>Dvojčata</b><br><span class="muted">${pairs.map((p) => p.map((id) => { const l = itemLabel(id); return `${l.jp} <small>(${esc(l.r)})</small>`; }).join(' / ')).join(' · ')} – tyhle se ti pletou</span></span>
@@ -900,6 +935,7 @@ function renderMap() {
     startLesson('boss');
   };
   const rv = $('[data-review]'); if (rv) rv.onclick = () => startLesson('review');
+  const wu = $('[data-warmup]'); if (wu) wu.onclick = () => startLesson('warmup');
   const tw = $('[data-twins]'); if (tw) tw.onclick = () => startLesson('twins');
   $$('[data-exam]').forEach((b) => b.onclick = () => openExam(beltById(b.dataset.exam)));
   $$('[data-story]').forEach((b) => b.onclick = () => {
@@ -938,8 +974,10 @@ function openExam(b) {
     <p class="muted">Směs všeho z lekcí 1–${b.n}: znaky, poslech, slova, obtahování. Nedá se propadnout – dostaneš 1 až 3 hvězdy a zkoušku můžeš kdykoli zopakovat.</p>
     ${best ? `<p class="center">Tvůj rekord: ${starsHtml(best)}</p>` : `<p class="small">Odměna: ${esc(b.cz)}, karta <b>${CARD_BY_ID[b.card].k}</b>, mince za hvězdy${b.story ? ' a nový příběh' : ''}.</p>`}
     <p class="small muted">${ic('star')} 3 hvězdy = aspoň 90 % · 2 hvězdy = aspoň 75 %</p>
-    <button class="btn primary wide" data-go-exam>${best ? 'Zkusit znovu' : 'Začít zkoušku'}</button>
+    <button class="btn primary wide" data-warm-exam>${ic('sunrise')} Rozcvička (5 otázek), pak zkouška</button>
+    <button class="btn wide" data-go-exam>${best ? 'Rovnou zkusit znovu' : 'Rovnou na zkoušku'}</button>
     <button class="btn wide ghost" data-close>Zavřít</button>`);
+  $('[data-warm-exam]', sh).onclick = () => { closeModal(); startLesson('examwarm', null, b); };
   $('[data-go-exam]', sh).onclick = () => { closeModal(); startLesson('exam', null, b); };
   $('[data-close]', sh).onclick = closeModal;
 }
@@ -1036,6 +1074,7 @@ let L = null;
 
 function newTarget() { const a = accuracy(); return a >= 0.9 ? 4 : a >= 0.75 ? 3 : 2; }
 
+const cz2jpOk = (id) => str(id) >= 2 && !(S.items[id] && S.items[id].easy);
 function exercisesFor(id, phase) {
   const [t] = splitId(id);
   const s = str(id);
@@ -1049,7 +1088,8 @@ function exercisesFor(id, phase) {
   if (t === 'w') {
     if (phase === 'new1') return { t: 'w_meaning', id };
     if (phase === 'new2') return { t: 'w_build', id };
-    const opts = s <= 1 ? ['w_meaning', 'w_cz2jp'] : ['w_build', 'w_cz2jp', 'w_meaning'];
+    // „česky → japonsky“ je nejtěžší: až od úrovně 2 a ne hned po chybě v něm
+    const opts = s <= 1 ? ['w_meaning', 'w_meaning', 'w_build'] : ['w_build', 'w_meaning', ...(cz2jpOk(id) ? ['w_cz2jp'] : [])];
     if (canSpeak() && s >= 1) opts.push('w_listen');
     return { t: pick(opts), id };
   }
@@ -1114,6 +1154,14 @@ function startLesson(mode, unit, belt) {
     const ids = reviewPick(10, 99, new Set());
     q.push(...ids.map((id) => exercisesFor(id, 'review')));
     if (introducedKana().length >= 4) q.splice(3, 0, { t: 'match' });
+  } else if (mode === 'warmup') {
+    // rozcvička po pauze: 8 otázek, nejdřív nejslabší věci, které čekají
+    q.push(...reviewPick(8, 99, new Set()).map((id) => exercisesFor(id, 'review')));
+  } else if (mode === 'examwarm') {
+    // rozcvička před zkouškou: 5 nejslabších věcí z lekcí, které zkouška obsahuje
+    const pool = Object.keys(S.items).filter((id) => itemExists(id) && itemUnit(id) <= belt.n);
+    const weak = (id) => { const x = S.items[id]; return x.s * 2 - x.bad + x.ok * 0.3; };
+    q.push(...shuffle(pool.sort((a, b) => weak(a) - weak(b)).slice(0, 5)).map((id) => exercisesFor(id, 'review')));
   } else if (mode === 'boss') {
     const all = Object.keys(S.items).filter(itemExists);
     q.push(...shuffle(all).slice(0, 15).map((id) => exercisesFor(id, 'review')));
@@ -1132,7 +1180,7 @@ function startLesson(mode, unit, belt) {
     const ks = shuffle(pool.filter((id) => id.startsWith('k:'))), ws = shuffle(pool.filter((id) => id.startsWith('w:'))), ss = shuffle(pool.filter((id) => id.startsWith('s:')));
     const kT = ['r2k', 'k2r', ...(canSpeak() ? ['listen', 'listen'] : ['r2k'])], wT = ['w_cz2jp', 'w_build', 'w_meaning', ...(canSpeak() ? ['w_listen'] : [])];
     ks.slice(0, 6).forEach((id, i) => q.push({ t: i === 0 ? 'trace' : kT[i % kT.length], id }));
-    ws.slice(0, ss.length ? 5 : 7).forEach((id, i) => q.push({ t: wT[i % wT.length], id }));
+    ws.slice(0, ss.length ? 5 : 7).forEach((id, i) => { const t = wT[i % wT.length]; q.push({ t: t === 'w_cz2jp' && !cz2jpOk(id) ? 'w_meaning' : t, id }); });
     ss.slice(0, 2).forEach((id, i) => q.push({ t: i ? 's_meaning' : 's_build', id }));
     const first = q.shift();
     shuffle(q); q.splice(2, 0, first); // obtahování ne hned na začátku
@@ -1198,6 +1246,8 @@ function answer(ex, ok, info = {}) {
     const good = ex.perItem ? !ex.perItem[id] : ok;
     grade(id, good);
     if (!good) L.mistakesById[id] = (L.mistakesById[id] || 0) + 1;
+    // chyba v „česky → japonsky“ → příště lehčí typ; po správné odpovědi jinde se to zase vrátí
+    if (id.startsWith('w:')) { if (!good && ex.t === 'w_cz2jp') S.items[id].easy = 1; else if (good && ex.t !== 'w_cz2jp') delete S.items[id].easy; }
   }
   if (ok) L.correct++; else L.wrong++;
   L.answers.push({ ok });
@@ -1615,6 +1665,8 @@ function finishLesson() {
   const milestones = [['bento', st >= 3], ['chouchin', st >= 7], ['ninja', S.stats.lessons >= 10], ['kendo', S.stats.correct >= 300], ['tsuki', S.stats.perfect >= 5], ['fuji', S.days.length >= 14]];
   for (const [id, cond] of milestones) if (cond) { const c = awardCard(id); if (c) newCards.push(c); }
   const chest = openChest();
+  const weekBonus = claimWeek();
+  const thenExam = L.mode === 'examwarm' ? beltById(L.belt) : null;
   const newBadges = checkBadges();
   logLesson(true);
   const learned = L.newIds.map((id) => itemLabel(id));
@@ -1623,7 +1675,7 @@ function finishLesson() {
   save();
   sync();
   L = null;
-  if (newCards.length || perfect || sealedNow.length || newBadges.length || chest || (examResult && examResult.stars > examResult.prev)) confetti();
+  if (newCards.length || perfect || sealedNow.length || newBadges.length || chest || weekBonus || (examResult && examResult.stars > examResult.prev)) confetti();
   root.innerHTML = `
   <div class="result">
     ${kiko()}
@@ -1633,6 +1685,7 @@ function finishLesson() {
       ${examResult.bonus ? `<p><b>+${examResult.bonus}</b> ${ic('coins')} za hvězdy</p>` : ''}
       ${examResult.first && examResult.b.story ? `<p class="small">${ic('book-open')} Na cestě se ti odemkl nový příběh!</p>` : ''}</div>` : ''}
     ${chest ? `<div class="card center chestnote">${ic('gift')} <b>Denní truhla:</b> první lekce dneška! <b>+${chest}</b> ${ic('coins')}${chest >= 60 ? ' – vzácná zlatá truhla!' : ''}</div>` : ''}
+    ${weekBonus ? `<div class="card center chestnote">${ic('stamp')} <b>Týdenní bonus:</b> ${WEEK_GOAL} dny tréninku tento týden! <b>+${weekBonus}</b> ${ic('coins')}</div>` : ''}
     ${badgesHtml(newBadges)}
     ${sealedNow.map((u) => `<div class="card center sealnote">${ic('stamp')} <b>Pečeť mistra:</b> lekce ${u.n}. ${esc(u.title)} – všechno ti drží i po dnech! <b>+40</b> ${ic('coins')}</div>`).join('')}
     <div class="resstats">
@@ -1647,15 +1700,17 @@ function finishLesson() {
       <div class="moods"><button data-mood="3" aria-label="Bavilo mě to">${ic('laugh')}</button><button data-mood="2" aria-label="Dobré">${ic('smile')}</button><button data-mood="1" aria-label="Nic moc">${ic('frown')}</button></div>
       <textarea id="fbtext" rows="2" placeholder="Chceš něco vzkázat? (nepovinné)"></textarea>
     </div>
-    <button class="btn primary wide" data-home>Zpět na cestu</button>
+    ${thenExam ? `<button class="btn primary wide" data-then-exam>${beltSvg(thenExam, 26)} Rozehřátý! Teď na zkoušku</button>` : ''}
+    <button class="btn ${thenExam ? '' : 'primary'} wide" data-home>Zpět na cestu</button>
   </div>`;
   let mood = 0;
   $$('[data-mood]').forEach((b) => b.onclick = () => { mood = +b.dataset.mood; $$('[data-mood]').forEach((x) => x.classList.toggle('on', x === b)); });
-  $('[data-home]').onclick = () => {
+  const sendFb = () => {
     const t = $('#fbtext').value.trim();
     if (mood || t) { logEvent({ type: 'feedback', lesson: lessonId, mood, text: t }); save(); sync(true); }
-    go('map');
   };
+  $('[data-home]').onclick = () => { sendFb(); go('map'); };
+  if (thenExam) $('[data-then-exam]').onclick = () => { sendFb(); startLesson('exam', null, thenExam); };
 }
 
 // =====================================================================

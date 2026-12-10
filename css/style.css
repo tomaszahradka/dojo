@@ -486,3 +486,13 @@ body[data-theme="lantern"] .node .nk { color: #1F2A44; }
 .bbar { width: 80%; height: 6px; border-radius: 99px; background: #EFE7D8; overflow: hidden; }
 .bbar i { display: block; height: 100%; background: linear-gradient(90deg, var(--gold), var(--red)); }
 .btn.danger { color: var(--red); }
+
+/* v1.4.6: týdenní razítka, rozcvička */
+.week { margin: 4px 0 8px; }
+.week .wrow { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 4px; }
+.week .wd { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; font-weight: 800; color: var(--muted); }
+.week .wd i { width: 30px; height: 30px; border-radius: 50%; border: 2px dashed var(--line); display: grid; place-items: center; background: rgba(255,255,255,.5); }
+.week .wd.on i { border: 2px solid #B8331F; background: #D9412B; color: #fff; transform: rotate(-8deg); }
+.week .wd.on i .ic { width: 16px; height: 16px; }
+.week .wd.today span { color: var(--ink, #2A2320); text-decoration: underline; }
+.review-card.warm { background: #FFE9DC; border-color: #D9412B; box-shadow: 0 3px 0 #B8331F; }
