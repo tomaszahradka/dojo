@@ -6,7 +6,7 @@
 //  přidávej nová pole a doplň je v migrate().
 // =====================================================================
 
-const APP_VERSION = '1.4.6';
+const APP_VERSION = '1.4.7';
 const LS_STATE = 'dojo.state';       // + '.' + id profilu (samotný klíč = stará verze bez profilů)
 const LS_QUEUE = 'dojo.queue';       // + '.' + id profilu, '._device' = před výběrem profilu
 const LS_CFG = 'dojo.cfg';           // odemčená konfigurace = zařízení je důvěryhodné
@@ -1959,11 +1959,27 @@ function traceScore(strokes, ch) {
     if (userThin[i]) { u++; if (glyphFat[i]) uc++; }
   }
   const coverage = g ? gc / g : 0, precision = u ? uc / u : 0;
-  const score = Math.round(100 * (0.5 * coverage + 0.5 * precision));
+  // Čmárání: kdo pokreslí velkou plochu, trefí i šedý znak. Proto porovnáme, kolik „inkoustu“ je
+  // proti znaku navíc – délku čar (máme-li tahy z KanjiVG), jinak zabranou plochu.
+  let over;
+  if (ks) {
+    const len = (ss) => ss.reduce((s, st) => s + st.reduce((a, p, i) => (i ? a + Math.hypot(p[0] - st[i - 1][0], p[1] - st[i - 1][1]) : 0), 0), 0);
+    // body prstu řídneme (min. 1,5 % plochy od sebe), aby drobné chvění nepočítalo jako čára navíc
+    const thin = (ss) => ss.map((st) => st.filter((p, i) => { if (!i) { thin.l = p; return true; } if (Math.hypot(p[0] - thin.l[0], p[1] - thin.l[1]) < 0.015) return false; thin.l = p; return true; }));
+    over = len(thin(strokes)) / (len(ks) || 1);
+  } else {
+    let uf = 0, gf = 0;
+    for (let i = 0; i < W * W; i++) { if (userFat[i]) uf++; if (glyphFat[i]) gf++; }
+    over = gf ? (uf / gf) / 0.8 : 1; // pečlivé obtažení dá zhruba 0,8 plochy tlustého znaku
+  }
+  const tidy = over <= OVER_OK ? 1 : OVER_OK / over;
+  const score = Math.round(100 * (0.5 * coverage + 0.5 * precision) * tidy);
   const want = strokeCounts(ch), got = strokes.length;
   const strokesOk = !want || want.includes(got);
-  return { score, pass: strokesOk && coverage >= 0.8 && precision >= 0.8, coverage, precision, strokesOk, want, got };
+  const scribble = over > OVER_MAX;
+  return { score, pass: strokesOk && !scribble && coverage >= 0.8 && precision >= 0.8, coverage, precision, over, scribble, strokesOk, want, got };
 }
+const OVER_OK = 1.3, OVER_MAX = 1.6; // kolikrát delší čára než znak je ještě v pořádku / už je čmárání
 // Laskavá zpráva, co zlepšit (žádný trest, jen rada).
 function traceHint(sc, ch) {
   if (!sc.strokesOk) {
@@ -1972,6 +1988,7 @@ function traceHint(sc, ch) {
     const wantTxt = w.length > 1 ? `${w[0]}–${n} tahy` : `${n} ${tahy(n)}`;
     return `${ch} se píše na ${wantTxt}, ty máš ${sc.got}. Každý tah = jedno zvednutí prstu.`;
   }
+  if (sc.scribble) return `Shoda ${sc.score} %. Tohle je spíš čmárání – obtáhni jen šedou čáru, klidně a jednou.`;
   if (sc.coverage < 0.8) return `Shoda ${sc.score} %. Kousek znaku chybí – obtáhni celý šedý znak.`;
   if (sc.precision < 0.8) return `Shoda ${sc.score} %. Trochu ujíždíš mimo – jeď pomaleji po šedé čáře.`;
   return `Shoda ${sc.score} %.`;
